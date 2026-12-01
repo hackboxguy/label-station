@@ -9,3 +9,6 @@ dist/
 # runtime data (history database, virtual-printer output)
 data/
 config.yaml
+
+# private notes for Claude Code sessions (Pi address etc.)
+CLAUDE.local.md
