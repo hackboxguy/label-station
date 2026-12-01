@@ -9,6 +9,7 @@ from PIL import Image
 
 from .config import Config
 from .history import History
+from .images import ImageStore, set_store
 from .media import Canvas, Media, make_canvas
 from .printers import Printer, PrintResult, create_printer
 from .render import binarize
@@ -55,6 +56,8 @@ class LabelService:
             p.id: create_printer(p.id, p.name, p.driver, p.options, p.default_media) for p in config.printers
         }
         self.history = History(config.data_dir / "history.db")
+        self.images = ImageStore(config.data_dir / "images")
+        set_store(self.images)
 
     def printer(self, printer_id: str | None) -> Printer:
         pid = printer_id or self.config.default_printer
@@ -76,7 +79,10 @@ class LabelService:
         cleaned = template.clean(data)
         printer = self.printer(printer_id)
         media = printer.resolve_media(media_id)
-        canvas = make_canvas(media, orientation, length_mm, template.aspect, forced_orientation=template.orientation if media.continuous else None)
+        canvas = make_canvas(
+            media, orientation, length_mm, template.preferred_aspect(cleaned),
+            forced_orientation=template.orientation if media.continuous else None,
+        )
         design = binarize(template.render(cleaned, canvas))
         return RenderedLabel(template, cleaned, printer, media, canvas, design)
 

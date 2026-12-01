@@ -5,6 +5,7 @@
     label-station templates                  # list templates and their fields
     label-station print device hostname=nas-01 mac=aa:bb:cc:dd:ee:ff [--media 29] [--copies 2]
     label-station preview text text=Hello -o hello.png
+    label-station print image image=logo.png caption="Workshop"
 """
 from __future__ import annotations
 
@@ -23,6 +24,22 @@ def _kv(pairs: list[str]) -> dict[str, str]:
         k, v = p.split("=", 1)
         data[k] = v.replace("\\n", "\n")
     return data
+
+
+def _upload_image_files(service, template_id: str, data: dict[str, str]) -> None:
+    """image=path/to/logo.png -> store the file and use its image id."""
+    from pathlib import Path
+
+    from .templates import get_template
+
+    try:
+        fields = get_template(template_id).fields
+    except ValueError:
+        return
+    for f in fields:
+        value = data.get(f.name)
+        if f.type == "image" and value and Path(value).is_file():
+            data[f.name] = service.images.save(Path(value).read_bytes())["id"]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -82,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
 
     data = _kv(args.fields)
     try:
+        _upload_image_files(service, args.template, data)
         if cmd == "preview":
             label = service.render(args.template, data, args.printer, args.media, args.orientation, args.length)
             label.design.save(args.output)

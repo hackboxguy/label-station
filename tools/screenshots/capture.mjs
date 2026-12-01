@@ -25,6 +25,11 @@ async function page(url, { width = 1280, height = 900, mobile = false } = {}) {
   await sleep(2500);
   return {
     js: async (expr) => (await send("Runtime.evaluate", { expression: expr, awaitPromise: true })).result?.result?.value,
+    attach: async (selector, path) => {
+      const doc = await send("DOM.getDocument", { depth: -1 });
+      const q = await send("DOM.querySelector", { nodeId: doc.result.root.nodeId, selector });
+      await send("DOM.setFileInputFiles", { nodeId: q.result.nodeId, files: [path] });
+    },
     shot: async (name) => {
       const r = await send("Page.captureScreenshot", { format: "png" });
       writeFileSync(`${outDir}/${name}`, Buffer.from(r.result.data, "base64"));
@@ -46,6 +51,17 @@ p = await page(`${base}/?t=food&item=Tomato%20soup&note=2%20portions`, { width: 
 await p.js(`window.scrollTo(0, document.querySelector('.preview-card').offsetTop - 70)`);
 await sleep(500);
 await p.shot("create-phone.png");
+await p.close();
+
+// Create tab: Image / logo label from an SVG icon
+p = await page(`${base}/?t=image&caption=Garden%20shed`, { height: 620 });
+{
+  const { fileURLToPath } = await import("node:url");
+  const svg = fileURLToPath(new URL("./house.svg", import.meta.url));
+  await p.attach(".img-drop input[type=file]", svg);
+  await sleep(2500);
+}
+await p.shot("image.png");
 await p.close();
 
 // Batch tab: network devices as barcode labels, with a column mapping

@@ -13,6 +13,11 @@ layout adapts to the loaded roll (here a Brother QL-700 with 62 mm tape, detecte
 
 ![Create tab: device label with QR code](docs/screenshots/create.png)
 
+**Image / logo** – upload a logo or icon (PNG, JPEG, SVG…); it is trimmed, scaled to the label and
+turned into crisp black and white, with an optional caption.
+
+![Image label: SVG icon with a caption](docs/screenshots/image.png)
+
 | **Batch** – a list or CSV, one label per row; map CSV columns to the label's fields | **On a phone** |
 |---|---|
 | ![Batch tab: network devices as barcode labels](docs/screenshots/batch.png) | <img src="docs/screenshots/create-phone.png" alt="Create tab on a phone" width="260"> |
@@ -36,7 +41,8 @@ offline, battery level, loaded labels.
 
 - **Label templates** with live preview:
   Device / IT (hostname, MAC, serial, IP + QR) · Serial / barcode (Code 128 or QR) · Cable flag ·
-  Power adapter · Storage box (+ QR) · Food / freezer (made + use-by dates) · Wi-Fi QR · Free text
+  Power adapter · Storage box (+ QR) · Food / freezer (made + use-by dates) · Wi-Fi QR · Free text ·
+  Image / logo (upload PNG/JPEG/GIF/WebP/SVG; logo mode = sharp threshold, photo mode = dithering)
 - **Adapts to the loaded roll** – Brother QL printers report their media; layouts re-flow for
   62 mm, 29 mm, 12 mm continuous rolls and die-cut labels (62×29, 29×90, …)
 - **Label size**: fit to content, *shortest* (12.7 mm on a QL-700 62 mm roll), or a custom length
@@ -140,6 +146,7 @@ label-station print device hostname=nas-01 mac=dca632010203 serial=SN123
 label-station print serial serial=TC52-21345B0123 product="Zebra TC52" --copies 3
 label-station print text "text=FRAGILE\nhandle with care"
 label-station preview wifi ssid=HomeGuest password=secret -o wifi.png   # render only
+label-station print image image=logo.png caption="Workshop"            # files are uploaded for you
 ```
 
 ## API
@@ -151,6 +158,8 @@ label-station preview wifi ssid=HomeGuest password=secret -o wifi.png   # render
 | GET  | `/api/printers/{id}/status?fresh=true` | live status |
 | POST | `/api/preview` | PNG preview (`X-Label-Width-Mm` / `X-Label-Height-Mm` headers) |
 | POST | `/api/print` | print |
+| POST | `/api/images` | upload a picture as the raw body → `{"id", "width", "height"}` |
+| GET  | `/api/images/{id}` | the stored (normalised) picture |
 | POST | `/api/batch/parse` | `{"template", "text"}` → rows parsed from a list / CSV, with per-row errors |
 | POST | `/api/batch/print` | `{"template", "rows": [{…}, …], "copies"}` → one printer job |
 | GET  | `/api/network/devices?refresh=true` | LAN devices (ip, mac, hostname, vendor) |

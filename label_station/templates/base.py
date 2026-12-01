@@ -15,7 +15,7 @@ from PIL import Image
 from ..media import Canvas
 from ..render import WHITE, Line, draw_lines, fit_lines, margin_for, pack_lines
 
-FIELD_TYPES = ("text", "textarea", "number", "date", "select", "checkbox", "mac")
+FIELD_TYPES = ("text", "textarea", "number", "date", "select", "checkbox", "mac", "image")
 
 
 @dataclass
@@ -89,6 +89,11 @@ class LabelTemplate:
             return value
         if f.type == "mac":
             return normalize_mac(str(raw))
+        if f.type == "image":  # id of an uploaded image (see label_station.images)
+            value = str(raw).strip()
+            if value and not re.fullmatch(r"[0-9a-f]{16}", value):
+                raise ValueError(f"'{f.label}' is not a valid image id")
+            return value
         value = str(raw)
         return value.strip() if f.type == "text" else value.strip("\n")
 
@@ -101,6 +106,10 @@ class LabelTemplate:
         return self.name
 
     # -- drawing ----------------------------------------------------------------------
+    def preferred_aspect(self, data: dict[str, Any]) -> float:
+        """Width / height to use when the label length is free (continuous rolls)."""
+        return self.aspect
+
     def render(self, data: dict[str, Any], canvas: Canvas) -> Image.Image:
         raise NotImplementedError
 

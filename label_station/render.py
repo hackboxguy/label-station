@@ -219,3 +219,38 @@ def binarize(img: Image.Image, threshold: int = 128) -> Image.Image:
 def margin_for(height: int, width: int | None = None) -> int:
     short = min(height, width) if width else height
     return max(6, round(short * 0.07))
+
+
+# -- pictures (logos, icons, photos) -----------------------------------------------------
+def trim_white(img: Image.Image, level: int = 245) -> Image.Image:
+    """Crop the white border around a picture so the content fills the label."""
+    mask = img.point(lambda v: 255 if v < level else 0)
+    box = mask.getbbox()
+    return img.crop(box) if box else img
+
+
+def looks_like_photo(img: Image.Image) -> bool:
+    """Many mid-grey pixels -> photo (dither); mostly black/white -> logo (threshold)."""
+    small = img.copy()
+    small.thumbnail((256, 256))
+    hist = small.histogram()
+    total = sum(hist) or 1
+    return sum(hist[40:216]) / total > 0.3
+
+
+def picture_bw(img: Image.Image, max_w: int, max_h: int, mode: str = "logo", darkness: int = 50) -> Image.Image:
+    """Scale ``img`` (greyscale) to fit max_w x max_h and turn it into pure black/white.
+
+    mode "logo": hard threshold (crisp edges; ``darkness`` % = how dark a grey still prints white)
+    mode "photo": Floyd-Steinberg dithering after auto-contrast.
+    """
+    from PIL import ImageOps
+
+    scale = min(max_w / img.width, max_h / img.height)
+    size = (max(1, round(img.width * scale)), max(1, round(img.height * scale)))
+    resized = img.resize(size, Image.Resampling.LANCZOS)
+    if mode == "photo":
+        bits = ImageOps.autocontrast(resized, cutoff=1).convert("1", dither=Image.Dither.FLOYDSTEINBERG)
+        return bits.convert("L")
+    threshold = round(255 * max(1, min(99, darkness)) / 100)
+    return resized.point(lambda v: BLACK if v < threshold else WHITE)

@@ -16,8 +16,11 @@ from ..render import (
     draw_lines,
     fit_lines,
     margin_for,
+    looks_like_photo,
     pack_lines,
+    picture_bw,
     qr_image,
+    trim_white,
 )
 from .base import Field, LabelTemplate, code_and_text, code_size
 
@@ -343,6 +346,83 @@ class TextLabel(LabelTemplate):
         return code_and_text(canvas, lines, code, align=d["align"])
 
 
+# --------------------------------------------------------------------------------------
+class ImageLabel(LabelTemplate):
+    id = "image"
+    name = "Image / logo"
+    description = "A logo, icon or picture, with an optional caption."
+    icon = "🖼️"
+    category = "General"
+    aspect = 1.5
+    fields = [
+        Field("image", "Image", type="image", required=True, help="PNG, JPEG, GIF, WebP or SVG. Logos and icons print best."),
+        Field("caption", "Caption", placeholder="Optional text"),
+        Field("caption_position", "Caption position", type="select", default="right", options=[("right", "Right of the image"), ("below", "Below the image")]),
+        Field("mode", "Black & white", type="select", default="auto", options=[("auto", "Automatic"), ("logo", "Logo / icon (sharp edges)"), ("photo", "Photo (dots for grey)")]),
+        Field("darkness", "Darkness (%)", type="number", default=50, help="Logo mode: higher turns more grey into black"),
+        Field("invert", "Invert (white on black)", type="checkbox", default=False),
+        Field("rotate", "Rotate", type="select", default="0", options=[("0", "0°"), ("90", "90° left"), ("180", "180°"), ("270", "90° right")]),
+    ]
+
+    def summary(self, data):
+        return data.get("caption") or "Image"
+
+    def _source(self, d) -> Image.Image:
+        from PIL import ImageOps
+
+        from ..images import get_store
+
+        img = get_store().open(d["image"])
+        if d["rotate"] != "0":
+            img = img.rotate(int(d["rotate"]), expand=True, fillcolor=255)
+        if d["invert"]:
+            img = ImageOps.invert(img)
+        return trim_white(img)
+
+    def preferred_aspect(self, d) -> float:
+        try:
+            img = self._source(d)
+        except Exception:  # unknown image: the form shows the error on render
+            return self.aspect
+        ratio = img.width / max(1, img.height)
+        if d["caption"].strip():
+            ratio = ratio + 1.6 if d["caption_position"] == "right" else ratio * 0.72
+        return max(0.4, min(8.0, ratio))
+
+    def render(self, d, canvas):
+        src = self._source(d)
+        mode = d["mode"] if d["mode"] != "auto" else ("photo" if looks_like_photo(src) else "logo")
+        darkness = int(d["darkness"] if d["darkness"] is not None else 50)
+        caption = d["caption"].strip()
+        H = canvas.height
+        m = margin_for(H, canvas.width)
+        inner_h = H - 2 * m
+        inner_w = (canvas.width or canvas.max_width) - 2 * m
+
+        if caption and d["caption_position"] == "below":
+            gap = max(2, m // 2)
+            pic_h = int(inner_h * 0.72)
+            text_h = inner_h - pic_h - gap
+            pic = picture_bw(src, inner_w, pic_h, mode, darkness)
+            fitted = fit_lines([Line(caption, "bold")], text_h, inner_w)
+            content_w = max([pic.width] + [f.width for f in fitted])
+            W = canvas.width or max(content_w + 2 * m, canvas.min_width)
+            img = Image.new("L", (W, H), WHITE)
+            img.paste(pic, ((W - pic.width) // 2, m + (pic_h - pic.height) // 2))
+            draw_lines(img, fitted, m, m + pic_h + gap, W - 2 * m, text_h, align="center")
+            return img
+
+        if caption:  # picture on the left, caption on the right
+            pic = picture_bw(src, int(inner_w * 0.6), inner_h, mode, darkness)
+            return code_and_text(canvas, [Line(caption, "bold")], pic)
+
+        pic = picture_bw(src, inner_w, inner_h, mode, darkness)
+        W = canvas.width or max(pic.width + 2 * m, canvas.min_width)
+        img = Image.new("L", (W, H), WHITE)
+        img.paste(pic, ((W - pic.width) // 2, (H - pic.height) // 2))
+        return img
+
+
 BUILTIN_TEMPLATES: list[type[LabelTemplate]] = [
     DeviceLabel,
     SerialLabel,
@@ -352,4 +432,5 @@ BUILTIN_TEMPLATES: list[type[LabelTemplate]] = [
     FoodLabel,
     WifiLabel,
     TextLabel,
+    ImageLabel,
 ]

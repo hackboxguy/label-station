@@ -271,3 +271,16 @@ code { font-size: 12px; background: var(--bg); padding: 1px 4px; border-radius: 
 .b-map-grid label { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; font-size: 13px; font-weight: 600; }
 .b-map-grid label.missing select { outline: 2px solid var(--bad); outline-offset: -1px; }
 .b-map-grid .req { color: var(--bad); }
+
+/* image field */
+.img-drop {
+  display: flex; align-items: center; gap: 12px; padding: 10px;
+  border: 2px dashed var(--line); border-radius: 10px;
+}
+.img-drop.over { border-color: var(--accent); background: var(--chip); }
+.img-thumb {
+  width: 120px; height: 80px; object-fit: contain; flex: none;
+  background: #fff; border: 1px solid var(--line); border-radius: 6px;
+}
+.img-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+.img-actions .muted { overflow-wrap: anywhere; }

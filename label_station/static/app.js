@@ -299,7 +299,93 @@ function selectTemplate(id, values = null) {
   schedulePreview(0);
 }
 
+/** SVG can't be decoded on the server: render it to a PNG in the browser first. */
+async function svgToPng(file, maxSide = 1200) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    let w = img.naturalWidth || 1000, h = img.naturalHeight || 1000;
+    const s = maxSide / Math.max(w, h);
+    w = Math.max(1, Math.round(w * s));
+    h = Math.max(1, Math.round(h * s));
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    return await new Promise((resolve) => c.toBlob(resolve, "image/png"));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function uploadImage(file) {
+  const isSvg = file.type === "image/svg+xml" || /\.svg$/i.test(file.name);
+  const body = isSvg ? await svgToPng(file) : file;
+  const res = await fetch("/api/images", {
+    method: "POST",
+    headers: { "Content-Type": body.type || "application/octet-stream" },
+    body,
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(j.detail || res.statusText);
+  return j;
+}
+
+function imageFieldEl(f, value) {
+  const id = "f-" + f.name;
+  const hidden = el("input", { type: "hidden", id, name: f.name });
+  hidden.value = value || "";
+  const thumb = el("img", { class: "img-thumb", alt: "Selected image" });
+  const file = el("input", { type: "file", accept: "image/*,.svg", hidden: true });
+  const pick = el("button", { type: "button", class: "secondary" });
+  const remove = el("button", { type: "button", class: "link" }, "Remove");
+  const info = el("span", { class: "muted small" });
+  const box = el("div", { class: "img-drop", title: "Drop an image here" },
+    thumb, el("div", { class: "img-actions" }, pick, remove, info), file, hidden);
+  const show = () => {
+    const has = !!hidden.value;
+    thumb.hidden = !has;
+    remove.hidden = !has;
+    if (has) thumb.src = `/api/images/${hidden.value}`;
+    pick.textContent = has ? "Change image…" : "Choose image…";
+    if (!has) info.textContent = "or drop a file here (PNG, JPEG, SVG…)";
+  };
+  const changed = () => { show(); hidden.dispatchEvent(new Event("input", { bubbles: true })); };
+  const upload = async (f) => {
+    if (!f) return;
+    info.textContent = "Uploading…";
+    try {
+      const j = await uploadImage(f);
+      hidden.value = j.id;
+      info.textContent = `${f.name} · ${j.width} × ${j.height} px`;
+      changed();
+    } catch (e) {
+      info.textContent = "";
+      toast(`✗ ${e.message}`, false);
+      show();
+    }
+  };
+  pick.addEventListener("click", () => file.click());
+  remove.addEventListener("click", () => { hidden.value = ""; changed(); });
+  file.addEventListener("change", async () => { await upload(file.files[0]); file.value = ""; });
+  box.addEventListener("dragover", (e) => { e.preventDefault(); box.classList.add("over"); });
+  box.addEventListener("dragleave", () => box.classList.remove("over"));
+  box.addEventListener("drop", (e) => { e.preventDefault(); box.classList.remove("over"); upload(e.dataTransfer.files[0]); });
+  show();
+  return el("div", { class: "field" },
+    el("label", { for: id }, f.label, f.required ? el("span", { class: "req" }, " *") : null),
+    box,
+    f.help ? el("div", { class: "help" }, f.help) : null,
+  );
+}
+
 function fieldEl(f, value) {
+  if (f.type === "image") return imageFieldEl(f, value);
   const id = "f-" + f.name;
   const v = value ?? f.default ?? "";
   let input;
@@ -371,7 +457,7 @@ async function updatePreview() {
   const msg = $("#preview-msg");
   const values = formValues();
   const typed = state.template.fields.some(
-    (f) => ["text", "textarea", "mac"].includes(f.type) && String(values[f.name] ?? "").trim(),
+    (f) => ["text", "textarea", "mac", "image"].includes(f.type) && String(values[f.name] ?? "").trim(),
   );
   if (!typed) {
     img.hidden = true;
@@ -389,7 +475,7 @@ async function updatePreview() {
     img.classList.remove("stale");
     msg.textContent = "";
     const w = res.headers.get("X-Label-Width-Mm"), h = res.headers.get("X-Label-Height-Mm");
-    $("#size").textContent = `${w} × ${h} mm · ${res.headers.get("X-Label-Media-Name") || ""}`;
+    $("#size").textContent = `${w} × ${h} mm · ${decodeURIComponent(res.headers.get("X-Label-Media-Name") || "")}`;
   } catch (e) {
     if (e.name === "AbortError") return;
     img.hidden = true;

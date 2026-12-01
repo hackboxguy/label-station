@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from urllib.parse import quote
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .batch import MAX_ROWS, parse_rows
+from .images import MAX_UPLOAD_BYTES, ImageError
 from .config import Config
 from .network import NetworkScanner
 from .service import LabelService
@@ -123,7 +125,8 @@ def create_app(config: Config) -> FastAPI:
                 "X-Label-Width-Mm": str(w),
                 "X-Label-Height-Mm": str(h),
                 "X-Label-Media": label.media.id,
-                "X-Label-Media-Name": label.media.name.encode("ascii", "replace").decode(),
+                # HTTP headers are ASCII-only: percent-encode ("12 × 40 mm labels")
+                "X-Label-Media-Name": quote(label.media.name),
             },
         )
 
@@ -147,6 +150,27 @@ def create_app(config: Config) -> FastAPI:
         if not result.ok:
             raise HTTPException(status_code=502, detail=body)
         return body
+
+    @app.post("/api/images")
+    async def upload_image(request: Request):
+        """Upload a picture as the raw request body (e.g. curl --data-binary @logo.png)."""
+        if int(request.headers.get("content-length") or 0) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "image too large")
+        data = await request.body()
+        try:
+            return await run_in_threadpool(service.images.save, data)
+        except ImageError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @app.get("/api/images/{image_id}")
+    def get_image(image_id: str):
+        try:
+            path = service.images.path(image_id)
+        except ImageError as exc:
+            raise HTTPException(400, str(exc)) from None
+        if not path.exists():
+            raise HTTPException(404, "image not found")
+        return Response(path.read_bytes(), media_type="image/png", headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
     @app.post("/api/batch/parse")
     def batch_parse(req: BatchParseRequest):

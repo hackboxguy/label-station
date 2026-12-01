@@ -84,3 +84,15 @@ def test_ui_files_are_revalidated(client, path):
     r = client.get(path)
     assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
     assert client.get(path, headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+
+
+def test_preview_media_name_header_is_ascii_safe(tmp_path):
+    from urllib.parse import unquote
+
+    from label_station.config import Config, PrinterConfig
+
+    cfg = Config(data_dir=tmp_path, default_printer="m", printers=[
+        PrinterConfig("m", "M110S", "virtual", "40x30", {"emulate": "M110S", "directory": str(tmp_path)})])
+    r = TestClient(create_app(cfg)).post("/api/preview", json={"template": "text", "data": {"text": "Hi"}})
+    name = r.headers["x-label-media-name"]
+    assert name.isascii() and unquote(name) == "40 × 30 mm labels"
