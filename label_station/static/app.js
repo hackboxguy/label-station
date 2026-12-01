@@ -152,9 +152,9 @@ function printerState(p) {
   if (!p) return { cls: "bad", label: "No printer", detail: "" };
   if (!st.online) return { cls: "bad", label: "Offline", detail: st.message || "" };
   if (st.busy) return { cls: "warn", label: st.message || "Busy…", detail: "" };
-  if (!st.ready) return { cls: "bad", label: "Needs attention", detail: st.message || "" };
-  // "Ready · battery 80%": the battery has its own gauge, so only show other details
-  const detail = (st.message || "").replace(/^Ready( · battery \d+%)?$/, "");
+  // the battery has its own gauge: drop " · battery 80%" (and a bare "Ready") from the details
+  const detail = (st.message || "").replace(/ · battery \d+%$/, "").replace(/^Ready$/, "");
+  if (!st.ready) return { cls: "bad", label: "Needs attention", detail: detail || st.message || "" };
   return { cls: "ok", label: "Ready", detail };
 }
 

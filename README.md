@@ -3,8 +3,34 @@
 Self-hosted label printing station: web app + API for Brother QL, Phomemo and other label printers
 (device, cable, pantry, inventory labels).
 
-Plug a label printer into a Raspberry Pi (or any Linux box), open `http://<pi>:8013` on your phone
-or desktop, pick a label type, type, print.
+Plug a label printer into a Raspberry Pi (or any Linux box), open `http://labelpi.local` on your
+phone or desktop, pick a label type, type, print.
+
+## Screenshots
+
+**Create** – pick a label type, fill in the form, see the label exactly as it will print. The
+layout adapts to the loaded roll (here a Brother QL-700 with 62 mm tape, detected automatically).
+
+![Create tab: device label with QR code](docs/screenshots/create.png)
+
+| **Batch** – a list or CSV, one label per row; map CSV columns to the label's fields | **On a phone** |
+|---|---|
+| ![Batch tab: network devices as barcode labels](docs/screenshots/batch.png) | <img src="docs/screenshots/create-phone.png" alt="Create tab on a phone" width="260"> |
+
+**Network** – find devices on your LAN (name, IP, MAC, manufacturer), label one or several at once.
+
+![Network tab](docs/screenshots/network.png)
+
+**Printers** – every printer and its state: ready, needs attention (lid open, no labels),
+offline, battery level, loaded labels.
+
+![Printers tab](docs/screenshots/printers.png)
+
+**History** – reprint, edit or star earlier labels.
+
+![History tab](docs/screenshots/history.png)
+
+<sub>Screenshots come from a demo instance with made-up data (`tools/screenshots/`).</sub>
 
 ## Features
 
@@ -149,6 +175,18 @@ Print request body:
 ```sh
 curl -X POST http://pi:8013/api/print -H 'Content-Type: application/json' \
      -d '{"template":"text","data":{"text":"Hello"}}'
+```
+
+## Updating the screenshots
+
+`tools/screenshots/demo_server.py` runs label-station with simulated printers, fictitious network
+devices and a sample history; `capture.mjs` (Node 22+) drives a headless Chromium to take the
+pictures:
+
+```sh
+.venv/bin/python tools/screenshots/demo_server.py 8099 &
+chromium --headless=new --remote-debugging-port=9333 about:blank &   # needs a colour emoji font
+node tools/screenshots/capture.mjs http://127.0.0.1:8099 docs/screenshots
 ```
 
 ## Adding a label template

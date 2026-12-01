@@ -151,7 +151,14 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   }
   .hint { display: none; }
   .status { max-width: 150px; }
+  /* header on phones: brand + printer on the first row, tabs full width (scrollable) below */
+  .topbar { gap: 8px 12px; }
+  .printer { order: 2; }
+  .tabs { order: 3; flex: 1 1 100%; overflow-x: auto; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { flex: none; padding: 6px 10px; }
 }
+html, body { overflow-x: clip; } /* no sideways scrolling; "clip" keeps the sticky header working */
 
 /* history */
 .history-head { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
