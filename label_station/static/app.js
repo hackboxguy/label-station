@@ -94,19 +94,41 @@ function fillMedia() {
   if (!p) return;
   const sel = $("#media");
   const prev = sel.value;
-  const detected = mediaById(p, p.status?.media_id);
-  const autoLabel = p.detects_media
-    ? `Auto – loaded roll${detected ? ` (${detected.name})` : ""}`
-    : `Default (${mediaById(p, p.default_media)?.name || p.media[0]?.name})`;
+  // printers that report their roll (Brother QL) can only print on that roll: offer it first and
+  // grey out the others, instead of letting a job fail with "loaded labels are …"
+  const detected = p.detects_media ? mediaById(p, p.status?.media_id) : null;
+  const autoLabel = detected
+    ? `Loaded: ${detected.name}`
+    : p.detects_media
+      ? "Auto – the roll in the printer"
+      : `Default (${mediaById(p, p.default_media)?.name || p.media[0]?.name})`;
   const groups = { continuous: "Continuous rolls", "die-cut": "Die-cut labels", round: "Round labels" };
   const opts = [el("option", { value: "" }, autoLabel)];
   for (const [kind, title] of Object.entries(groups)) {
-    const items = p.media.filter((m) => m.kind === kind);
-    if (items.length) opts.push(el("optgroup", { label: title }, ...items.map((m) => el("option", { value: m.id }, m.name))));
+    const items = p.media.filter((m) => m.kind === kind && !(detected && m.id === detected.id));
+    if (!items.length) continue;
+    const label = detected ? `${title} – not loaded` : title;
+    opts.push(el("optgroup", { label },
+      ...items.map((m) => el("option", { value: m.id, disabled: !!detected }, detected ? `${m.name} (not loaded)` : m.name))));
   }
   sel.replaceChildren(...opts);
-  sel.value = [...sel.options].some((o) => o.value === prev) ? prev : "";
+  const keep = [...sel.options].find((o) => o.value === prev && !o.disabled);
+  sel.value = keep ? prev : "";
   updateMediaControls();
+  updateMediaWarning();
+}
+
+/** Explain a roll mismatch (possible via links or edited history entries). */
+function updateMediaWarning() {
+  const p = currentPrinter();
+  const box = $("#media-warn");
+  const chosen = mediaById(p, $("#media").value);
+  const loaded = p?.detects_media ? mediaById(p, p.status?.media_id) : null;
+  const mismatch = chosen && loaded && chosen.id !== loaded.id;
+  box.hidden = !mismatch;
+  box.textContent = mismatch
+    ? `The printer has ${loaded.name} loaded, so it can't print on ${chosen.name}. Choose "Loaded: ${loaded.name}" (use Label size for a shorter label) or load that roll.`
+    : "";
 }
 
 function effectiveMedia() {
@@ -1000,7 +1022,7 @@ function bind() {
     showStatus();
     schedulePreview(0);
   });
-  $("#media").addEventListener("change", () => { updateMediaControls(); schedulePreview(0); });
+  $("#media").addEventListener("change", () => { updateMediaControls(); updateMediaWarning(); schedulePreview(0); });
   $("#orientation").addEventListener("change", () => schedulePreview(0));
   $("#size-mode").addEventListener("change", () => {
     store.set("sizeMode", $("#size-mode").value);
@@ -1055,7 +1077,7 @@ async function init() {
     if (linked) {
       const values = {};
       for (const f of linked.fields) if (params.has(f.name)) values[f.name] = params.get(f.name);
-      if (params.has("media")) $("#media").value = params.get("media");
+      if (params.has("media")) { $("#media").value = params.get("media"); updateMediaWarning(); }
       selectTemplate(linked.id, { ...savedValues(linked.id), ...values });
     } else {
       selectTemplate(store.get("template", state.templates[0].id));
