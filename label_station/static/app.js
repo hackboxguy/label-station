@@ -9,6 +9,10 @@ const state = {
   previewUrl: null,
   previewAbort: null,
   previewTimer: null,
+  batch: null,
+  batchTimer: null,
+  batchUrl: null,
+  net: { devices: [], selected: new Set(), scannedAt: 0 },
 };
 const store = {
   get(key, fallback) {
@@ -110,8 +114,34 @@ function updateMediaControls() {
   const m = effectiveMedia();
   const continuous = !m || m.continuous;
   const forced = state.template?.orientation;
-  $("#orient-wrap").hidden = !continuous || !!forced;
-  $("#length-wrap").hidden = !continuous;
+  const mode = $("#size-mode").value;
+  $("#sizemode-wrap").hidden = !continuous;
+  $("#orient-wrap").hidden = !continuous || !!forced || mode === "shortest";
+  $("#length-wrap").hidden = !continuous || mode !== "custom";
+}
+
+/** Text direction and length for the current "Label size" choice (continuous rolls only). */
+function layoutOptions(template = state.template) {
+  const m = effectiveMedia();
+  const out = { orientation: $("#orientation").value, length_mm: null };
+  if (!m || !m.continuous) return out;
+  const mode = $("#size-mode").value;
+  if (mode === "custom") {
+    const len = parseFloat($("#length").value);
+    if (len > 0) out.length_mm = len;
+  } else if (mode === "shortest") {
+    out.length_mm = Math.ceil((m.min_length_dots / m.dpi) * 25.4 * 10) / 10; // QL-700: 12.7 mm
+    if (!template?.orientation) out.orientation = m.width_mm >= 50 ? "across" : "banner";
+  }
+  return out;
+}
+
+function sizeModeLabel() {
+  const m = effectiveMedia();
+  if (m && !m.continuous) return "die-cut";
+  const o = layoutOptions();
+  const mode = $("#size-mode").value;
+  return mode === "shortest" ? `shortest (${o.length_mm} mm)` : mode === "custom" && o.length_mm ? `${o.length_mm} mm long` : "fit to content";
 }
 
 function showStatus() {
@@ -172,6 +202,7 @@ function selectTemplate(id, values = null) {
   document.querySelectorAll(".tpl").forEach((b) => b.classList.toggle("active", b.dataset.id === t.id));
   $("#tpl-name").textContent = `${t.icon} ${t.name}`;
   $("#tpl-desc").textContent = t.description;
+  $("#pick-network").hidden = t.id !== "device";
   const vals = values || savedValues(t.id);
   $("#fields").replaceChildren(...t.fields.map((f) => fieldEl(f, vals[f.name])));
   updateMediaControls();
@@ -224,14 +255,12 @@ function formValues() {
 }
 
 function request() {
-  const len = parseFloat($("#length").value);
   return {
     template: state.template.id,
     data: formValues(),
     printer: currentPrinter()?.id,
     media: $("#media").value || null,
-    orientation: $("#orientation").value,
-    length_mm: $("#length-wrap").hidden || !(len > 0) ? null : len,
+    ...layoutOptions(),
   };
 }
 
@@ -363,8 +392,14 @@ function editJob(job) {
     $("#printer").value = job.printer;
     fillMedia();
   }
+  if (job.kind === "batch") {
+    showView("batch");
+    loadBatch(job.template, job.data.rows);
+    return;
+  }
   $("#orientation").value = job.orientation || "auto";
   $("#length").value = job.length_mm || "";
+  $("#size-mode").value = job.length_mm ? "custom" : "auto";
   selectTemplate(job.template, job.data);
 }
 
@@ -375,10 +410,292 @@ async function deleteJob(job) {
 }
 
 // ---------------------------------------------------------------------------------------
+// batch printing
+function batchTemplate() {
+  return state.templates.find((t) => t.id === $("#b-template").value) || state.templates[0];
+}
+
+function initBatch() {
+  const sel = $("#b-template");
+  if (!sel.options.length) {
+    sel.replaceChildren(...state.templates.map((t) => el("option", { value: t.id }, `${t.icon} ${t.name}`)));
+    sel.value = store.get("batchTemplate", "serial");
+    if (!sel.value) sel.value = state.templates[0].id;
+  }
+  updateBatchHint();
+  updateBatchSettings();
+}
+
+function loadBatch(templateId, rows) {
+  initBatch();
+  $("#b-template").value = templateId;
+  const t = batchTemplate();
+  const cols = t.fields.map((f) => f.name).filter((n) => rows.some((r) => r[n] != null && r[n] !== ""));
+  const esc = (v) => {
+    const s = String(v ?? "");
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  $("#b-text").value = [cols.join(","), ...rows.map((r) => cols.map((c) => esc(r[c])).join(","))].join("\n");
+  updateBatchHint();
+  scheduleBatchParse(0);
+}
+
+function updateBatchHint() {
+  const t = batchTemplate();
+  const names = t.fields.filter((f) => ["text", "textarea", "mac", "date", "number"].includes(f.type)).map((f) => f.name);
+  $("#b-hint").textContent = `– columns: ${names.join(", ")}`;
+}
+
+function updateBatchSettings() {
+  const p = currentPrinter();
+  const m = effectiveMedia();
+  $("#b-settings").textContent = p
+    ? `Prints on ${p.name} · ${m ? m.name : "default labels"} · ${sizeModeLabel()} (change these on the Create tab)`
+    : "";
+}
+
+function scheduleBatchParse(delay = 400) {
+  clearTimeout(state.batchTimer);
+  state.batchTimer = setTimeout(parseBatch, delay);
+}
+
+async function parseBatch() {
+  const text = $("#b-text").value;
+  const t = batchTemplate();
+  const table = $("#b-table");
+  const btn = $("#b-print");
+  state.batch = null;
+  btn.disabled = true;
+  btn.textContent = "Print";
+  $("#b-count").textContent = "Labels";
+  if (!text.trim()) {
+    table.replaceChildren();
+    $("#b-preview").hidden = true;
+    $("#b-msg").textContent = "Add some lines to see the labels.";
+    $("#b-size").textContent = "";
+    return;
+  }
+  let res;
+  try {
+    res = await (await api("/api/batch/parse", { method: "POST", body: { template: t.id, text } })).json();
+  } catch (e) {
+    table.replaceChildren();
+    $("#b-msg").textContent = e.message;
+    return;
+  }
+  state.batch = res;
+  const fields = Object.fromEntries(t.fields.map((f) => [f.name, f.label]));
+  const cols = [...new Set(res.columns.filter(Boolean))];
+  const errors = res.rows.filter((r) => r.error).length;
+  table.replaceChildren(
+    el("thead", {}, el("tr", {}, el("th", {}, "#"), ...cols.map((c) => el("th", {}, fields[c] || c)), el("th", {}, ""))),
+    el(
+      "tbody", {},
+      ...res.rows.map((r, i) =>
+        el("tr", { class: r.error ? "err" : "" },
+          el("td", {}, String(i + 1)),
+          ...cols.map((c) => el("td", {}, r.data[c] ?? "")),
+          el("td", {}, r.error ? `⚠ ${r.error}` : "✓"),
+        ),
+      ),
+    ),
+  );
+  const n = res.rows.length;
+  $("#b-count").textContent = `${n} label${n === 1 ? "" : "s"}${res.header ? " (CSV with header)" : ""}`;
+  btn.disabled = n === 0 || errors > 0;
+  btn.textContent = errors ? `Fix ${errors} row${errors === 1 ? "" : "s"} first` : `Print ${n} label${n === 1 ? "" : "s"}`;
+  const firstOk = res.rows.find((r) => !r.error);
+  if (firstOk) previewBatch(t, firstOk.data);
+}
+
+async function previewBatch(t, data) {
+  try {
+    const res = await api("/api/preview", {
+      method: "POST",
+      body: { template: t.id, data, printer: currentPrinter()?.id, media: $("#media").value || null, ...layoutOptions(t) },
+    });
+    const img = $("#b-preview");
+    if (state.batchUrl) URL.revokeObjectURL(state.batchUrl);
+    state.batchUrl = URL.createObjectURL(await res.blob());
+    img.src = state.batchUrl;
+    img.hidden = false;
+    $("#b-msg").textContent = "";
+    $("#b-size").textContent = `first label · ${res.headers.get("X-Label-Width-Mm")} × ${res.headers.get("X-Label-Height-Mm")} mm`;
+  } catch (e) {
+    $("#b-preview").hidden = true;
+    $("#b-msg").textContent = e.message;
+  }
+}
+
+async function printBatch(templateId, rows, copies = 1, button = null) {
+  const t = state.templates.find((x) => x.id === templateId);
+  const original = button?.textContent;
+  if (button) { button.disabled = true; button.textContent = "Printing…"; }
+  try {
+    const j = await (await api("/api/batch/print", {
+      method: "POST",
+      body: { template: templateId, rows, copies, printer: currentPrinter()?.id, media: $("#media").value || null, ...layoutOptions(t) },
+    })).json();
+    toast(`✓ ${j.message}`);
+    return true;
+  } catch (e) {
+    toast(`✗ ${e.message}`, false);
+    return false;
+  } finally {
+    if (button) { button.disabled = false; button.textContent = original; }
+    refreshStatus();
+  }
+}
+
+function bindBatch() {
+  $("#b-template").addEventListener("change", () => {
+    store.set("batchTemplate", $("#b-template").value);
+    updateBatchHint();
+    scheduleBatchParse(0);
+  });
+  $("#b-text").addEventListener("input", () => scheduleBatchParse());
+  $("#b-clear").addEventListener("click", () => { $("#b-text").value = ""; scheduleBatchParse(0); });
+  $("#b-file").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    $("#b-text").value = await file.text();
+    e.target.value = "";
+    scheduleBatchParse(0);
+  });
+  $("#s-gen").addEventListener("click", () => {
+    const prefix = $("#s-prefix").value, suffix = $("#s-suffix").value;
+    const start = parseInt($("#s-start").value, 10) || 0;
+    const count = Math.min(500, Math.max(1, parseInt($("#s-count").value, 10) || 1));
+    const digits = Math.min(12, Math.max(0, parseInt($("#s-digits").value, 10) || 0));
+    const lines = Array.from({ length: count }, (_, i) => `${prefix}${String(start + i).padStart(digits, "0")}${suffix}`);
+    $("#b-text").value = lines.join("\n");
+    scheduleBatchParse(0);
+  });
+  const copies = $("#b-copies");
+  $("#b-minus").addEventListener("click", () => { copies.value = Math.max(1, (+copies.value || 1) - 1); });
+  $("#b-plus").addEventListener("click", () => { copies.value = Math.min(20, (+copies.value || 1) + 1); });
+  $("#b-print").addEventListener("click", async () => {
+    if (!state.batch) return;
+    const rows = state.batch.rows.map((r) => r.data);
+    const n = rows.length * (+copies.value || 1);
+    if (n > 10 && !confirm(`Print ${n} labels?`)) return;
+    await printBatch(batchTemplate().id, rows, +copies.value || 1, $("#b-print"));
+  });
+}
+
+// ---------------------------------------------------------------------------------------
+// network scan
+const VENDOR_NOISE = /[,.]?\s+(inc|ltd|llc|gmbh|co|corp|corporation|limited|company|technologies|technology|trading|\(trading\)|ag|sa|bv|ab|oy|kg)\.?$/i;
+
+function shortVendor(v) {
+  let s = (v || "").trim();
+  for (let i = 0; i < 4; i++) s = s.replace(VENDOR_NOISE, "").replace(/[,\s]+$/, "");
+  return s;
+}
+
+function deviceLabelData(d) {
+  return { hostname: d.hostname || d.ip, ip: d.ip, mac: d.mac, model: shortVendor(d.vendor), serial: "", qr: "mac" };
+}
+
+async function scanNetwork(refresh) {
+  const btn = $("#n-scan");
+  btn.disabled = true;
+  btn.textContent = "Scanning…";
+  $("#n-info").textContent = "Scanning the local network (a few seconds)…";
+  try {
+    const res = await (await api(`/api/network/devices?refresh=${refresh}`)).json();
+    state.net.devices = res.devices;
+    state.net.scannedAt = res.scanned_at;
+    state.net.selected.clear();
+    renderNetwork();
+  } catch (e) {
+    $("#n-info").textContent = e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "📡 Scan again";
+  }
+}
+
+function visibleDevices() {
+  const q = $("#n-filter").value.trim().toLowerCase();
+  if (!q) return state.net.devices;
+  return state.net.devices.filter((d) => [d.hostname, d.ip, d.mac, d.vendor].some((v) => (v || "").toLowerCase().includes(q)));
+}
+
+function renderNetwork() {
+  const list = visibleDevices();
+  const sel = state.net.selected;
+  const when = state.net.scannedAt ? new Date(state.net.scannedAt * 1000).toLocaleTimeString([], { timeStyle: "short" }) : "";
+  $("#n-info").textContent = `${state.net.devices.length} devices found${when ? ` at ${when}` : ""}. Tap “Label” for one device, or tick several and print them together.`;
+  const all = el("input", { type: "checkbox", "aria-label": "Select all" });
+  all.checked = list.length > 0 && list.every((d) => sel.has(d.ip));
+  all.addEventListener("change", () => {
+    list.forEach((d) => (all.checked ? sel.add(d.ip) : sel.delete(d.ip)));
+    renderNetwork();
+  });
+  $("#n-table").replaceChildren(
+    el("thead", {}, el("tr", {}, el("th", {}, all), el("th", {}, "Name"), el("th", {}, "IP"), el("th", {}, "MAC"), el("th", {}, "Manufacturer"), el("th", {}, ""))),
+    el(
+      "tbody", {},
+      ...list.map((d) => {
+        const cb = el("input", { type: "checkbox", "aria-label": `Select ${d.hostname || d.ip}` });
+        cb.checked = sel.has(d.ip);
+        const toggle = () => { cb.checked ? sel.add(d.ip) : sel.delete(d.ip); updateNetBar(); };
+        cb.addEventListener("change", toggle);
+        const row = el("tr", {},
+          el("td", {}, cb),
+          el("td", {}, d.hostname || el("span", { class: "muted" }, "unknown"), d.self ? el("span", { class: "self" }, "this device") : null),
+          el("td", { class: "mono" }, d.ip),
+          el("td", { class: "mono" }, d.mac),
+          el("td", { class: "vendor", title: d.vendor }, d.random_mac ? el("span", { class: "muted" }, "private (random) address") : shortVendor(d.vendor) || "—"),
+          el("td", {}, el("button", { type: "button", class: "rowbtn", onclick: (e) => { e.stopPropagation(); labelDevice(d); } }, "Label")),
+        );
+        row.addEventListener("click", (e) => {
+          if (e.target === cb) return;
+          cb.checked = !cb.checked;
+          toggle();
+        });
+        return row;
+      }),
+    ),
+  );
+  updateNetBar();
+}
+
+function updateNetBar() {
+  const n = state.net.selected.size;
+  $("#n-bar").hidden = n === 0;
+  $("#n-selected").textContent = `${n} selected`;
+  $("#n-print").textContent = `Print ${n} device label${n === 1 ? "" : "s"}`;
+}
+
+function labelDevice(d) {
+  showView("create");
+  selectTemplate("device", deviceLabelData(d));
+}
+
+function bindNetwork() {
+  $("#n-scan").addEventListener("click", () => scanNetwork(true));
+  $("#n-filter").addEventListener("input", renderNetwork);
+  $("#n-print").addEventListener("click", async () => {
+    const rows = state.net.devices.filter((d) => state.net.selected.has(d.ip)).map(deviceLabelData);
+    if (rows.length > 5 && !confirm(`Print ${rows.length} device labels?`)) return;
+    if (await printBatch("device", rows, 1, $("#n-print"))) {
+      state.net.selected.clear();
+      renderNetwork();
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------------------
 function showView(name) {
+  if (!document.getElementById("view-" + name)) name = "create";
+  if (location.hash.slice(1) !== name) history.replaceState(null, "", name === "create" ? location.pathname + location.search : "#" + name);
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === name));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
   if (name === "history") loadHistory();
+  if (name === "batch") { initBatch(); scheduleBatchParse(0); }
+  if (name === "network" && !state.net.scannedAt) scanNetwork(false);
 }
 
 function bind() {
@@ -394,6 +711,25 @@ function bind() {
   });
   $("#media").addEventListener("change", () => { updateMediaControls(); schedulePreview(0); });
   $("#orientation").addEventListener("change", () => schedulePreview(0));
+  $("#size-mode").addEventListener("change", () => {
+    store.set("sizeMode", $("#size-mode").value);
+    updateMediaControls();
+    schedulePreview(0);
+  });
+  $("#pick-network").addEventListener("click", () => showView("network"));
+  const scan = $("#scan-mode");
+  scan.checked = store.get("scanMode", false);
+  scan.addEventListener("change", () => store.set("scanMode", scan.checked));
+  // Barcode scanners type the code and press Enter: print right away, then select the field
+  // so the next scan replaces its content.
+  $("#form").addEventListener("keydown", async (e) => {
+    if (!scan.checked || e.key !== "Enter" || e.target.tagName !== "INPUT" || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    await printLabel();
+    e.target.select();
+  });
+  bindBatch();
+  bindNetwork();
   $("#length").addEventListener("input", () => schedulePreview());
   $("#print").addEventListener("click", printLabel);
   $("#clear").addEventListener("click", () => {
@@ -414,6 +750,7 @@ function bind() {
 }
 
 async function init() {
+  $("#size-mode").value = store.get("sizeMode", "auto");
   bind();
   try {
     state.templates = await (await api("/api/templates")).json();
@@ -433,6 +770,7 @@ async function init() {
   } catch (e) {
     toast("Cannot reach the label server: " + e.message, false);
   }
+  if (location.hash.length > 1) showView(location.hash.slice(1)); // bookmarkable tabs: #batch, #network, #history
   setInterval(refreshStatus, 10000);
 }
 

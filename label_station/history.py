@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     copies      INTEGER NOT NULL DEFAULT 1,
     ok          INTEGER NOT NULL,
     message     TEXT    NOT NULL DEFAULT '',
-    favorite    INTEGER NOT NULL DEFAULT 0
+    favorite    INTEGER NOT NULL DEFAULT 0,
+    kind        TEXT    NOT NULL DEFAULT 'single'   -- 'single' | 'batch' (data = {"rows": [...]})
 );
 CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created_at DESC);
 """
@@ -36,6 +37,10 @@ class History:
         self._lock = threading.Lock()
         with self._lock:
             self._db.executescript(SCHEMA)
+            cols = {r[1] for r in self._db.execute("PRAGMA table_info(jobs)")}
+            if "kind" not in cols:  # databases created by v0.1
+                self._db.execute("ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'single'")
+                self._db.commit()
 
     def add(self, **job: Any) -> int:
         job = dict(job)

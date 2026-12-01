@@ -11,9 +11,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .batch import MAX_ROWS, parse_rows
 from .config import Config
+from .network import NetworkScanner
 from .service import LabelService
-from .templates import all_templates
+from .templates import all_templates, get_template
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -32,12 +34,29 @@ class PrintRequest(RenderRequest):
     cut: bool = True
 
 
+class BatchParseRequest(BaseModel):
+    template: str
+    text: str = Field(max_length=500_000)
+
+
+class BatchPrintRequest(BaseModel):
+    template: str
+    rows: list[dict[str, Any]] = Field(min_length=1, max_length=MAX_ROWS)
+    printer: str | None = None
+    media: str | None = None
+    orientation: Literal["auto", "banner", "across"] = "auto"
+    length_mm: float | None = Field(default=None, ge=0, le=1000)
+    copies: int = Field(default=1, ge=1, le=20)
+    cut: bool = True
+
+
 class FavoriteRequest(BaseModel):
     favorite: bool
 
 
 def create_app(config: Config) -> FastAPI:
     service = LabelService(config)
+    scanner = NetworkScanner()
     app = FastAPI(title="label-station", version=__version__)
     app.state.service = service
 
@@ -110,6 +129,41 @@ def create_app(config: Config) -> FastAPI:
             raise HTTPException(status_code=502, detail=body)
         return body
 
+    @app.post("/api/batch/parse")
+    def batch_parse(req: BatchParseRequest):
+        try:
+            return parse_rows(get_template(req.template), req.text)
+        except ValueError as exc:
+            raise bad_request(exc) from None
+
+    @app.post("/api/batch/print")
+    async def batch_print(req: BatchPrintRequest):
+        try:
+            labels, result, job_id = await run_in_threadpool(
+                service.print_batch, req.template, req.rows, req.printer, req.media, req.orientation, req.length_mm, req.copies, req.cut
+            )
+        except ValueError as exc:
+            raise bad_request(exc) from None
+        body = {
+            "ok": result.ok,
+            "message": result.message,
+            "job_id": job_id,
+            "count": len(labels),
+            "media": labels[0].media.id,
+            "details": result.details,
+        }
+        if not result.ok:
+            raise HTTPException(status_code=502, detail=body)
+        return body
+
+    @app.get("/api/network/devices")
+    async def network_devices(refresh: bool = False):
+        try:
+            devices = await run_in_threadpool(scanner.devices, refresh)
+        except Exception as exc:  # e.g. `ip` missing, no network
+            raise HTTPException(status_code=500, detail=f"Network scan failed: {exc}") from None
+        return {"scanned_at": scanner.scanned_at, "devices": [d.to_dict() for d in devices]}
+
     @app.get("/api/history")
     def history(limit: int = Query(50, ge=1, le=500), favorites: bool = False, q: str = ""):
         return service.history.list(limit=limit, favorites=favorites, query=q)
@@ -123,6 +177,18 @@ def create_app(config: Config) -> FastAPI:
             printer = service.printer(job["printer"])
         except ValueError as exc:
             raise bad_request(exc) from None
+        if job.get("kind") == "batch":
+            return await batch_print(
+                BatchPrintRequest(
+                    template=job["template"],
+                    rows=job["data"]["rows"],
+                    printer=printer.id,
+                    media=None if printer.detects_media else job["media"],
+                    orientation=job["orientation"],
+                    length_mm=job["length_mm"],
+                    copies=min(copies or job["copies"], 20),
+                )
+            )
         req = PrintRequest(
             template=job["template"],
             data=job["data"],

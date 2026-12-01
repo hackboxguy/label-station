@@ -13,6 +13,8 @@
     <div class="brand">🏷️ <span>Label Station</span></div>
     <nav class="tabs" role="tablist">
       <button class="tab active" data-view="create" role="tab">Create</button>
+      <button class="tab" data-view="batch" role="tab">Batch</button>
+      <button class="tab" data-view="network" role="tab">Network</button>
       <button class="tab" data-view="history" role="tab">History</button>
     </nav>
     <div class="printer">
@@ -22,6 +24,7 @@
   </header>
 
   <main>
+    <!-- ============================== CREATE ============================== -->
     <section id="view-create" class="view active">
       <div class="templates" id="templates" role="listbox" aria-label="Label type"></div>
 
@@ -29,7 +32,10 @@
         <form id="form" class="card form" autocomplete="off">
           <div class="form-head">
             <h2 id="tpl-name"></h2>
-            <button type="button" id="clear" class="link">Clear</button>
+            <div>
+              <button type="button" id="pick-network" class="link" hidden>📡 Pick from network</button>
+              <button type="button" id="clear" class="link">Clear</button>
+            </div>
           </div>
           <p id="tpl-desc" class="muted"></p>
           <div id="fields"></div>
@@ -46,8 +52,15 @@
           </div>
 
           <div class="options">
-            <label>Labels
+            <label class="wide">Labels
               <select id="media"></select>
+            </label>
+            <label id="sizemode-wrap">Label size
+              <select id="size-mode">
+                <option value="auto">Fit to content</option>
+                <option value="shortest">Shortest</option>
+                <option value="custom">Custom length</option>
+              </select>
             </label>
             <label id="orient-wrap">Text direction
               <select id="orientation">
@@ -56,8 +69,8 @@
                 <option value="across">Across the tape</option>
               </select>
             </label>
-            <label id="length-wrap">Length (mm)
-              <input id="length" type="number" min="0" max="1000" step="1" placeholder="auto" inputmode="numeric">
+            <label id="length-wrap" hidden>Length (mm)
+              <input id="length" type="number" min="0" max="1000" step="0.1" placeholder="e.g. 40" inputmode="decimal">
             </label>
           </div>
 
@@ -69,11 +82,90 @@
             </div>
             <button type="button" id="print" class="primary">Print</button>
           </div>
+          <label class="check scan-toggle" title="For USB / Bluetooth barcode scanners: scanning a code into a field prints the label immediately">
+            <input type="checkbox" id="scan-mode"> Scanner mode – print when Enter is pressed in a field
+          </label>
           <p class="hint muted">Tip: <kbd>Ctrl</kbd> + <kbd>Enter</kbd> prints.</p>
         </div>
       </div>
     </section>
 
+    <!-- ============================== BATCH =============================== -->
+    <section id="view-batch" class="view">
+      <div class="workspace">
+        <div class="card">
+          <h2>Batch printing</h2>
+          <p class="muted small">One label per line. Paste a list (e.g. serial numbers), CSV with a header row
+            (column names like <code>hostname,mac,serial</code>), or generate a numbered sequence.</p>
+
+          <div class="field">
+            <label for="b-template">Label type</label>
+            <select id="b-template"></select>
+          </div>
+          <div class="field">
+            <label for="b-text">List / CSV <span id="b-hint" class="muted small"></span></label>
+            <textarea id="b-text" rows="10" spellcheck="false" placeholder="SN-0001&#10;SN-0002&#10;SN-0003"></textarea>
+            <div class="row-actions">
+              <label class="filebtn">📄 Load CSV file<input type="file" id="b-file" accept=".csv,.txt,.tsv,text/csv,text/plain" hidden></label>
+              <button type="button" class="link" id="b-clear">Clear</button>
+            </div>
+          </div>
+
+          <details class="seq">
+            <summary>🔢 Generate a numbered sequence</summary>
+            <div class="seq-grid">
+              <label>Prefix <input id="s-prefix" type="text" value="ASSET-"></label>
+              <label>Start <input id="s-start" type="number" value="1" min="0"></label>
+              <label>Count <input id="s-count" type="number" value="10" min="1" max="500"></label>
+              <label>Digits <input id="s-digits" type="number" value="4" min="0" max="12"></label>
+              <label>Suffix <input id="s-suffix" type="text" value=""></label>
+            </div>
+            <button type="button" id="s-gen" class="secondary">Fill list</button>
+          </details>
+        </div>
+
+        <div class="card">
+          <div class="preview-head">
+            <h2 id="b-count">Labels</h2>
+            <span id="b-size" class="muted"></span>
+          </div>
+          <div class="preview small-preview">
+            <img id="b-preview" alt="First label preview" hidden>
+            <p id="b-msg" class="muted">Add some lines to see the labels.</p>
+          </div>
+          <div class="table-wrap"><table id="b-table" class="table"></table></div>
+          <p class="muted small" id="b-settings"></p>
+          <div class="printbar static">
+            <div class="stepper" aria-label="Copies of each label">
+              <button type="button" id="b-minus" aria-label="Fewer copies">−</button>
+              <input id="b-copies" type="number" value="1" min="1" max="20" inputmode="numeric" aria-label="Copies of each label">
+              <button type="button" id="b-plus" aria-label="More copies">+</button>
+            </div>
+            <button type="button" id="b-print" class="primary" disabled>Print</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== NETWORK ============================= -->
+    <section id="view-network" class="view">
+      <div class="card">
+        <div class="net-head">
+          <button type="button" id="n-scan" class="secondary">📡 Scan network</button>
+          <input id="n-filter" type="search" placeholder="Filter by name, IP, MAC, vendor…" aria-label="Filter devices">
+        </div>
+        <p id="n-info" class="muted small">Finds devices on your local network (name, IP, MAC address, manufacturer).</p>
+        <div class="table-wrap">
+          <table id="n-table" class="table selectable"></table>
+        </div>
+        <div class="printbar static" id="n-bar" hidden>
+          <span id="n-selected" class="muted"></span>
+          <button type="button" id="n-print" class="primary">Print device labels</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== HISTORY ============================= -->
     <section id="view-history" class="view">
       <div class="card">
         <div class="history-head">

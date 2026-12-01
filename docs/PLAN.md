@@ -37,12 +37,14 @@ Other computers ──IPP──► CUPS (:631) + printer-driver-ptouch ──USB
 - [x] REST API, CLI, prefill links
 - [x] Tests (pytest)
 
-### Phase 2 – data input
-- [ ] Network scan: list LAN devices (ARP table, `ip neigh`, optional nmap, mDNS/DHCP leases) → tap to print
-- [ ] MAC vendor lookup (offline OUI database) to pre-fill the model field
-- [ ] Phone-camera barcode scanning into fields (needs HTTPS for camera access → self-signed / Caddy)
-- [ ] USB barcode scanner "scan mode" (scan → print without touching the screen)
-- [ ] CSV import / paste a list → batch print (e.g. 20 serial labels), sequential asset numbers
+### Phase 2 – data input ✅ (v0.2)
+- [x] Network scan: UDP sweep → ARP neighbour table; names via router DNS (PTR) + mDNS + system resolver; no root, no extra tools
+- [x] MAC vendor lookup (offline OUI database: ieee-data / hwdata / nmap) → pre-fills the model field
+- [x] Multi-select devices → batch print device labels
+- [x] USB barcode scanner "scanner mode" (scan → print without touching the screen)
+- [x] Batch: paste list / CSV (header matching), CSV file upload, numbered sequence generator, per-row validation, one printer job, reprint from history
+- [x] "Label size: Shortest" option (minimum cut length of the roll)
+- [ ] Phone-camera barcode scanning (needs HTTPS for camera access → see Phase 3 HTTPS item)
 
 ### Phase 3 – Raspberry Pi deployment ✅ (needs a test on real Pi hardware)
 - [x] `deploy/install.sh` for Raspberry Pi OS Lite / Debian: venv in /opt, system user, systemd service on port 80, udev rule

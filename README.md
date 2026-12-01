@@ -13,9 +13,16 @@ or desktop, pick a label type, type, print.
   Power adapter · Storage box (+ QR) · Food / freezer (made + use-by dates) · Wi-Fi QR · Free text
 - **Adapts to the loaded roll** – Brother QL printers report their media; layouts re-flow for
   62 mm, 29 mm, 12 mm continuous rolls and die-cut labels (62×29, 29×90, …)
+- **Label size**: fit to content, *shortest* (12.7 mm on a QL-700 62 mm roll), or a custom length
+- **Network scan**: lists devices on your LAN with name, IP, MAC and manufacturer
+  (router DHCP names + mDNS, offline MAC vendor database); tap *Label* or tick several and print them all
+- **Batch printing**: paste a list or CSV (header row matched to field names), load a CSV file, or
+  generate a numbered sequence (`ASSET-0001 … ASSET-0100`); every row is validated before printing
+- **Scanner mode**: with a USB/Bluetooth barcode scanner, scanning a code into a field prints at once
 - **Printer status** in the UI (ready / offline / no labels / cover open)
 - **History** with one-tap reprint, edit, search and favourites
-- **Prefill links** – e.g. `http://pi:8013/?t=device&hostname=nas-01&mac=aa:bb:cc:dd:ee:ff`
+- **Prefill links** – e.g. `http://pi:8013/?t=device&hostname=nas-01&mac=aa:bb:cc:dd:ee:ff`;
+  tabs are bookmarkable (`#batch`, `#network`, `#history`)
 - **REST API + CLI** for scripts, Home Assistant, phone shortcuts
 - **Pluggable printer drivers** – Brother QL today; Phomemo (M110 / Q31) planned
 - Phone-first responsive UI, light/dark mode, no build step, no cloud
@@ -98,6 +105,9 @@ label-station preview wifi ssid=HomeGuest password=secret -o wifi.png   # render
 | GET  | `/api/printers/{id}/status?fresh=true` | live status |
 | POST | `/api/preview` | PNG preview (`X-Label-Width-Mm` / `X-Label-Height-Mm` headers) |
 | POST | `/api/print` | print |
+| POST | `/api/batch/parse` | `{"template", "text"}` → rows parsed from a list / CSV, with per-row errors |
+| POST | `/api/batch/print` | `{"template", "rows": [{…}, …], "copies"}` → one printer job |
+| GET  | `/api/network/devices?refresh=true` | LAN devices (ip, mac, hostname, vendor) |
 | GET  | `/api/history?q=&favorites=true` | print history |
 | POST | `/api/history/{id}/reprint` | print again |
 | POST | `/api/history/{id}/favorite` | `{"favorite": true}` |

@@ -106,3 +106,50 @@ class LabelService:
             message=result.message,
         )
         return label, result, job_id
+
+    def print_batch(
+        self,
+        template_id: str,
+        rows: list[dict[str, Any]],
+        printer_id: str | None = None,
+        media_id: str | None = None,
+        orientation: str = "auto",
+        length_mm: float | None = None,
+        copies: int = 1,
+        cut: bool = True,
+    ) -> tuple[list[RenderedLabel], PrintResult, int]:
+        """Print one label per row as a single printer job. All rows are validated first."""
+        from .batch import MAX_ROWS
+
+        if not rows:
+            raise ValueError("nothing to print")
+        if len(rows) * copies > MAX_ROWS:
+            raise ValueError(f"too many labels (max {MAX_ROWS})")
+        labels = []
+        for i, data in enumerate(rows, 1):
+            try:
+                labels.append(self.render(template_id, data, printer_id, media_id, orientation, length_mm))
+            except ValueError as exc:
+                raise ValueError(f"row {i}: {exc}") from None
+            media_id = media_id or labels[0].media.id  # resolve the loaded roll once
+        first = labels[0]
+        rasters = [lbl.raster() for lbl in labels for _ in range(copies)]
+        result = first.printer.print(rasters, first.media, cut=cut)
+        summaries = [first.template.summary(lbl.data) for lbl in labels]
+        title = f"{len(labels)} × {first.template.name}: {summaries[0]}"
+        if len(summaries) > 1:
+            title += f" … {summaries[-1]}"
+        job_id = self.history.add(
+            template=first.template.id,
+            title=title,
+            data={"rows": rows},
+            printer=first.printer.id,
+            media=first.media.id,
+            orientation=orientation,
+            length_mm=length_mm,
+            copies=copies,
+            ok=int(result.ok),
+            message=result.message,
+            kind="batch",
+        )
+        return labels, result, job_id

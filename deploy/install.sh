@@ -63,7 +63,7 @@ step "Installing system packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-    python3 python3-venv python3-pip fonts-dejavu-core avahi-daemon ca-certificates curl >/dev/null
+    python3 python3-venv python3-pip fonts-dejavu-core avahi-daemon ca-certificates curl ieee-data iproute2 >/dev/null
 
 step "Creating service user '$APP_USER'"
 if ! id "$APP_USER" >/dev/null 2>&1; then
