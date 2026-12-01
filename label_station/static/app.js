@@ -623,10 +623,10 @@ async function loadHistory() {
         fav.textContent = j.favorite ? "★" : "☆";
         fav.classList.toggle("on", j.favorite);
       });
-      return el(
+      const li = el(
         "li", {},
         el("span", { class: "ico" }, icons[j.template] || "🏷️"),
-        el("div", { class: "main" },
+        el("div", { class: "main", title: "Show the label" },
           el("div", { class: "title" }, j.title),
           el("div", { class: "meta" },
             `${names[j.template] || j.template} · ${j.media} · ${when}`,
@@ -641,9 +641,90 @@ async function loadHistory() {
           el("button", { title: "Delete", "aria-label": "Delete", onclick: () => deleteJob(j) }, "🗑️"),
         ),
       );
+      bindHistoryPreview(li, j);
+      return li;
     }),
   );
   $("#history-empty").hidden = jobs.length > 0;
+}
+
+// ---------------------------------------------------------------------------------------
+// history previews: hover card (mouse) and tap-to-expand (touch)
+const historyPreviews = new Map(); // job id -> Promise<{url, caption}>
+
+function historyPreview(job) {
+  if (!historyPreviews.has(job.id)) {
+    historyPreviews.set(job.id, (async () => {
+      const res = await api(`/api/history/${job.id}/preview`);
+      const url = URL.createObjectURL(await res.blob());
+      const count = +res.headers.get("X-Label-Count") || 1;
+      const size = `${res.headers.get("X-Label-Width-Mm")} × ${res.headers.get("X-Label-Height-Mm")} mm · ${decodeURIComponent(res.headers.get("X-Label-Media-Name") || "")}`;
+      return { url, caption: count > 1 ? `first of ${count} labels · ${size}` : size };
+    })().catch((e) => {
+      historyPreviews.delete(job.id);
+      throw e;
+    }));
+  }
+  return historyPreviews.get(job.id);
+}
+
+function previewCard(p) {
+  return [el("img", { src: p.url, alt: "Label preview" }), el("div", { class: "muted small" }, p.caption)];
+}
+
+function bindHistoryPreview(li, job) {
+  const main = li.querySelector(".main");
+  // tap / click: expand the preview under the entry
+  main.addEventListener("click", async () => {
+    const open = li.querySelector(".h-inline");
+    if (open) { open.remove(); return; }
+    hideHistoryPop();
+    const box = el("div", { class: "h-inline" }, el("span", { class: "muted small" }, "Loading preview…"));
+    li.append(box);
+    try {
+      box.replaceChildren(...previewCard(await historyPreview(job)));
+    } catch (e) {
+      box.replaceChildren(el("span", { class: "muted small" }, `Preview unavailable: ${e.message}`));
+    }
+  });
+  // mouse (not touch): floating card after a short hover. Uses the actual pointer type, so
+  // touch-screen laptops get hover cards for the mouse and tap-to-expand for fingers.
+  let timer = null;
+  li.addEventListener("pointerenter", (e) => {
+    if (e.pointerType !== "mouse") return;
+    timer = setTimeout(async () => {
+      if (li.querySelector(".h-inline")) return;
+      try {
+        const p = await historyPreview(job);
+        if (li.matches(":hover")) showHistoryPop(li, p);
+      } catch { /* no card if it can't be rendered */ }
+    }, 250);
+  });
+  li.addEventListener("pointerleave", () => { clearTimeout(timer); hideHistoryPop(); });
+}
+
+function showHistoryPop(li, p) {
+  let pop = $("#h-pop");
+  if (!pop) {
+    pop = el("div", { id: "h-pop", class: "h-pop", role: "tooltip" });
+    document.body.append(pop);
+  }
+  pop.replaceChildren(...previewCard(p));
+  pop.hidden = false;
+  const r = li.getBoundingClientRect();
+  const left = Math.min(r.left + 56, window.innerWidth - pop.offsetWidth - 12);
+  const below = r.bottom + 6;
+  const top = below + pop.offsetHeight > window.innerHeight - 8 ? r.top - pop.offsetHeight - 6 : below;
+  pop.style.left = `${Math.max(8, left)}px`;
+  pop.style.top = `${Math.max(8, top)}px`;
+  // the image may still be decoding: re-place it once its size is known
+  const img = pop.querySelector("img");
+  if (!img.complete) img.addEventListener("load", () => li.matches(":hover") && showHistoryPop(li, p), { once: true });
+}
+
+function hideHistoryPop() {
+  const pop = $("#h-pop");
+  if (pop) pop.hidden = true;
 }
 
 async function reprint(job) {

@@ -96,3 +96,24 @@ def test_preview_media_name_header_is_ascii_safe(tmp_path):
     r = TestClient(create_app(cfg)).post("/api/preview", json={"template": "text", "data": {"text": "Hi"}})
     name = r.headers["x-label-media-name"]
     assert name.isascii() and unquote(name) == "40 × 30 mm labels"
+
+
+def test_history_preview(client):
+    client.post("/api/print", json={"template": "text", "data": {"text": "Hi"}, "media": "29"})
+    job = client.get("/api/history").json()[0]
+    r = client.get(f"/api/history/{job['id']}/preview")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    assert r.headers["x-label-media"] == "29" and r.headers["x-label-count"] == "1"
+    assert client.get("/api/history/99999/preview").status_code == 404
+
+
+def test_history_preview_batch_and_missing_printer(client, config):
+    client.post("/api/batch/print", json={"template": "serial", "rows": [{"serial": "A"}, {"serial": "B"}]})
+    job = client.get("/api/history").json()[0]
+    r = client.get(f"/api/history/{job['id']}/preview")
+    assert r.status_code == 200 and r.headers["x-label-count"] == "2"
+    # a job whose printer is no longer configured falls back to the default printer
+    svc = client.app.state.service
+    jid = svc.history.add(template="text", title="old", data={"text": "x"}, printer="gone", media="62",
+                          orientation="auto", length_mm=None, copies=1, ok=1, message="")
+    assert client.get(f"/api/history/{jid}/preview").status_code == 200

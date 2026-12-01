@@ -316,3 +316,27 @@ code { font-size: 12px; background: var(--bg); padding: 1px 4px; border-radius: 
   font-weight: 400; font-size: 13px; color: var(--bad);
   background: color-mix(in srgb, var(--bad) 8%, transparent); border-radius: 6px; padding: 6px 8px;
 }
+
+/* history previews */
+.history li { flex-wrap: wrap; }
+.history .main { cursor: pointer; }
+.h-inline {
+  flex: 1 1 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  margin: 2px 0 4px 42px;
+}
+.h-inline img, .h-pop img {
+  max-width: min(360px, 100%); max-height: 220px; background: #fff;
+  border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 1px 3px #0002;
+}
+.h-pop {
+  position: fixed; z-index: 30; pointer-events: none; background: var(--card);
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px; box-shadow: 0 8px 24px #0003;
+  display: flex; flex-direction: column; gap: 6px; max-width: 380px;
+}
+.h-pop[hidden] { display: none; }
+@media (max-width: 600px) {
+  /* history on phones: text full width, action buttons on their own row */
+  .history .main { flex: 1 1 calc(100% - 50px); }
+  .history .actions { margin-left: 42px; }
+  .h-inline { margin-left: 0; }
+}

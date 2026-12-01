@@ -110,12 +110,7 @@ def create_app(config: Config) -> FastAPI:
             raise HTTPException(404, str(exc)) from None
         return _status_dict(p.status(max_age=0 if fresh else None))
 
-    @app.post("/api/preview")
-    def preview(req: RenderRequest):
-        try:
-            label = service.render(req.template, req.data, req.printer, req.media, req.orientation, req.length_mm)
-        except ValueError as exc:
-            raise bad_request(exc) from None
+    def png_response(label, extra: dict[str, str] | None = None) -> Response:
         w, h = label.size_mm
         return Response(
             content=label.png(),
@@ -127,8 +122,17 @@ def create_app(config: Config) -> FastAPI:
                 "X-Label-Media": label.media.id,
                 # HTTP headers are ASCII-only: percent-encode ("12 × 40 mm labels")
                 "X-Label-Media-Name": quote(label.media.name),
+                **(extra or {}),
             },
         )
+
+    @app.post("/api/preview")
+    def preview(req: RenderRequest):
+        try:
+            label = service.render(req.template, req.data, req.printer, req.media, req.orientation, req.length_mm)
+        except ValueError as exc:
+            raise bad_request(exc) from None
+        return png_response(label)
 
     @app.post("/api/print")
     async def do_print(req: PrintRequest):
@@ -210,6 +214,24 @@ def create_app(config: Config) -> FastAPI:
     @app.get("/api/history")
     def history(limit: int = Query(50, ge=1, le=500), favorites: bool = False, q: str = ""):
         return service.history.list(limit=limit, favorites=favorites, query=q)
+
+    @app.get("/api/history/{job_id}/preview")
+    def history_preview(job_id: int):
+        """The label as it was printed (stored printer, roll and layout); first label of a batch."""
+        job = service.history.get(job_id)
+        if not job:
+            raise HTTPException(404, "job not found")
+        batch = job.get("kind") == "batch"
+        data = job["data"]["rows"][0] if batch else job["data"]
+        try:
+            label = service.render(job["template"], data, job["printer"], job["media"], job["orientation"], job["length_mm"])
+        except ValueError:
+            try:  # printer or roll no longer configured: show it on the default printer
+                label = service.render(job["template"], data, orientation=job["orientation"], length_mm=job["length_mm"])
+            except ValueError as exc:
+                raise bad_request(exc) from None
+        count = len(job["data"]["rows"]) if batch else 1
+        return png_response(label, {"X-Label-Count": str(count)})
 
     @app.post("/api/history/{job_id}/reprint")
     async def reprint(job_id: int, copies: int | None = Query(None, ge=1, le=100)):
