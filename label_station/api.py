@@ -38,6 +38,7 @@ class PrintRequest(RenderRequest):
 class BatchParseRequest(BaseModel):
     template: str
     text: str = Field(max_length=500_000)
+    mapping: dict[str, str | None] | None = None  # {field: column header}
 
 
 class BatchPrintRequest(BaseModel):
@@ -150,7 +151,7 @@ def create_app(config: Config) -> FastAPI:
     @app.post("/api/batch/parse")
     def batch_parse(req: BatchParseRequest):
         try:
-            return parse_rows(get_template(req.template), req.text)
+            return parse_rows(get_template(req.template), req.text, req.mapping)
         except ValueError as exc:
             raise bad_request(exc) from None
 

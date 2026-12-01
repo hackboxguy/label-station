@@ -11,6 +11,7 @@ const state = {
   previewTimer: null,
   batch: null,
   batchTimer: null,
+  batchMap: null, // {key: "<template>|<header line>", mapping: {field: column}}
   batchUrl: null,
   net: { devices: [], selected: new Set(), scannedAt: 0 },
 };
@@ -564,17 +565,21 @@ async function parseBatch() {
     $("#b-size").textContent = "";
     return;
   }
+  // a column mapping chosen by the user applies to this label type + this header line
+  const key = `${t.id}|${text.split("\n").find((l) => l.trim()) || ""}`;
+  const mapping = state.batchMap?.key === key ? state.batchMap.mapping : null;
   let res;
   try {
-    res = await (await api("/api/batch/parse", { method: "POST", body: { template: t.id, text } })).json();
+    res = await (await api("/api/batch/parse", { method: "POST", body: { template: t.id, text, mapping } })).json();
   } catch (e) {
     table.replaceChildren();
     $("#b-msg").textContent = e.message;
     return;
   }
   state.batch = res;
+  renderBatchMapping(t, res, key);
   const fields = Object.fromEntries(t.fields.map((f) => [f.name, f.label]));
-  const cols = [...new Set(res.columns.filter(Boolean))];
+  const cols = t.fields.map((f) => f.name).filter((n) => res.rows.some((r) => n in r.data));
   const errors = res.rows.filter((r) => r.error).length;
   table.replaceChildren(
     el("thead", {}, el("tr", {}, el("th", {}, "#"), ...cols.map((c) => el("th", {}, fields[c] || c)), el("th", {}, ""))),
@@ -595,6 +600,31 @@ async function parseBatch() {
   btn.textContent = errors ? `Fix ${errors} row${errors === 1 ? "" : "s"} first` : `Print ${n} label${n === 1 ? "" : "s"}`;
   const firstOk = res.rows.find((r) => !r.error);
   if (firstOk) previewBatch(t, firstOk.data);
+}
+
+function renderBatchMapping(t, res, key) {
+  const box = $("#b-map");
+  box.hidden = !res.header;
+  if (!res.header) return;
+  const grid = $("#b-map-grid");
+  grid.replaceChildren(
+    ...t.fields.map((f) => {
+      const sel = el("select", { "aria-label": `Column for ${f.label}` },
+        el("option", { value: "" }, "— not used —"),
+        ...res.headers.map((h) => el("option", { value: h }, h)),
+      );
+      sel.value = res.mapping[f.name] || "";
+      sel.addEventListener("change", () => {
+        const mapping = { ...res.mapping };
+        if (sel.value) mapping[f.name] = sel.value;
+        else delete mapping[f.name];
+        state.batchMap = { key, mapping };
+        scheduleBatchParse(0);
+      });
+      return el("label", { class: f.required && !res.mapping[f.name] ? "missing" : "" },
+        el("span", {}, f.label, f.required ? el("span", { class: "req" }, " *") : null), sel);
+    }),
+  );
 }
 
 async function previewBatch(t, data) {

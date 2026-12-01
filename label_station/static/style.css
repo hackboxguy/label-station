@@ -256,3 +256,11 @@ code { font-size: 12px; background: var(--bg); padding: 1px 4px; border-radius: 
 .battery .bar { width: 34px; height: 12px; border: 1.5px solid var(--muted); border-radius: 3px; padding: 1px; }
 .battery .bar i { display: block; height: 100%; background: #22c55e; border-radius: 1px; }
 .battery .bar i.low { background: #ef4444; }
+
+/* batch column mapping */
+.b-map { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+.b-map p { margin: 0 0 8px; }
+.b-map-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.b-map-grid label { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; font-size: 13px; font-weight: 600; }
+.b-map-grid label.missing select { outline: 2px solid var(--bad); outline-offset: -1px; }
+.b-map-grid .req { color: var(--bad); }

@@ -18,7 +18,8 @@ or desktop, pick a label type, type, print.
   (router DHCP names + mDNS, offline MAC vendor database); tap *Label*, or tick several and print
   them all at once or *Open in Batch* to review and edit them first
 - **Batch printing**: paste a list or CSV (header row matched to field names), load a CSV file, or
-  generate a numbered sequence (`ASSET-0001 … ASSET-0100`); every row is validated before printing
+  generate a numbered sequence (`ASSET-0001 … ASSET-0100`); a column mapping picks which CSV
+  column fills each field (e.g. a barcode of the `mac` column); every row is validated before printing
 - **Scanner mode**: with a USB/Bluetooth barcode scanner, scanning a code into a field prints at once
 - **Printers tab**: every configured printer at a glance – ready / offline / needs attention
   (lid open, no labels), battery level, loaded or configured labels, connection; click the
