@@ -51,16 +51,21 @@ Other computers ──IPP──► CUPS (:631) + printer-driver-ptouch ──USB
 - [x] `deploy/setup-cups.sh`: CUPS + `printer-driver-ptouch`, shared queue for "File → Print" from other computers
 - [x] mDNS: `--hostname labelpi` → `labelpi.local`, avahi `_http._tcp` advertisement
 - [x] Installer tested in an arm64 Debian 13 container (install, re-run/upgrade, service user can print)
-- [ ] Verify on the Pi 4 itself (systemd, udev, CUPS with the real printer)
+- [x] Verified on a Pi 4 (Raspberry Pi OS Lite 64-bit, Debian 13) with a Phomemo M110S: install, udev, service, printing
+- [ ] Verify CUPS sharing with the Brother QL-700 on the Pi
 - [ ] Optional HTTPS (needed for phone-camera barcode scanning) – Caddy with internal CA
 - [ ] Coexistence check: CUPS's USB backend detaches `usblp` while printing → web app sees the printer briefly offline
 
 ### Phase 4 – inventory and integrations
 - [ ] Homebox (self-hosted home inventory) in Docker; print item/location QR labels from it
 - [ ] Home Assistant `rest_command` example; iOS/Android shortcut examples
-- [ ] Phomemo driver: M110 (USB + BLE, ESC/POS-style raster, 203 dpi), Q31 (BLE, protocol to be verified)
+- [x] Phomemo driver: M110 / M110S / M120 over USB (203 dpi, GS v 0 raster); verified on a Pi 4 with an M110S
+- [ ] Phomemo over Bluetooth (M110 BLE / RFCOMM), Q31 (BLE, protocol to be verified)
+- [ ] CUPS queue for Phomemo (phomemo-tools filter) or an IPP front end in label-station
 
 ## Notes / decisions
+- Phomemo M110S (USB 0483:5740, "Jieli", IEEE 1284 `MDL:M110S`): uses `usblp` like the Brother, but
+  answers no status requests (Phomemo 1F 11 xx, DLE EOT, USB GET_PORT_STATUS all fail) → write-only.
 - Short labels: the narrowest Brother QL roll is 12 mm (≈9 mm printable); 62 mm rolls can't be cut
   shorter than ≈12.7 mm. On short labels, layouts merge lines into fewer rows (min ≈2.4 mm line
   height) instead of shrinking text. 5–9 mm labels need other hardware (P-touch 6/9 mm tape, Phomemo).

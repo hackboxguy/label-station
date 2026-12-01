@@ -5,12 +5,13 @@ from typing import Any
 
 from .base import Printer, PrinterError, PrinterStatus, PrintResult
 from .brother import BrotherQLPrinter
+from .phomemo import PhomemoPrinter
 from .virtual import VirtualPrinter
 
 DRIVERS: dict[str, type[Printer]] = {
     "brother_ql": BrotherQLPrinter,
+    "phomemo": PhomemoPrinter,  # M110 / M110S / M120 over USB (Q31 / Bluetooth: planned)
     "virtual": VirtualPrinter,
-    # "phomemo": PhomemoPrinter,  # planned: M110 (USB/BLE), Q31 (BLE)
 }
 
 

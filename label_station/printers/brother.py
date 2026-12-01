@@ -15,7 +15,7 @@ import time
 from PIL import Image
 
 from ..media import Media
-from .base import Printer, PrinterError, PrinterStatus, PrintResult
+from .base import Printer, PrinterError, PrinterStatus, PrintResult, device_path, open_device
 
 log = logging.getLogger(__name__)
 
@@ -41,14 +41,9 @@ class _Transport:
         self.device = device
         self.fd: int | None = None
         self.backend = None
-        if device.startswith("file://") or device.startswith("/"):
-            path = device[7:] if device.startswith("file://") else device
-            try:
-                self.fd = os.open(path, os.O_RDWR)
-            except FileNotFoundError:
-                raise PrinterError(f"Printer not found at {path} – is it switched on and plugged in?") from None
-            except PermissionError:
-                raise PrinterError(f"No permission to use {path} – add the user to the 'lp' group") from None
+        path = device_path(device)
+        if path:
+            self.fd = open_device(path)
         else:
             from brother_ql.backends import backend_factory, guess_backend
 

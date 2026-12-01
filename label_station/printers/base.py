@@ -6,6 +6,7 @@ implement ``media_list``, ``_read_status`` and ``_print``, and register the clas
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -19,6 +20,25 @@ from ..media import Media
 
 class PrinterError(Exception):
     pass
+
+
+def device_path(device: str) -> str | None:
+    """'file:///dev/usb/lp0' or '/dev/usb/lp0' -> '/dev/usb/lp0'; None for other URIs."""
+    if device.startswith("file://"):
+        return device[7:]
+    if device.startswith("/"):
+        return device
+    return None
+
+
+def open_device(path: str, flags: int = os.O_RDWR) -> int:
+    """Open a printer device file, turning common failures into friendly messages."""
+    try:
+        return os.open(path, flags)
+    except FileNotFoundError:
+        raise PrinterError(f"Printer not found at {path} – is it switched on and plugged in?") from None
+    except PermissionError:
+        raise PrinterError(f"No permission to use {path} – add the user to the 'lp' group") from None
 
 
 @dataclass

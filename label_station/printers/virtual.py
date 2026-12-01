@@ -16,12 +16,18 @@ class VirtualPrinter(Printer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.directory = Path(self.options.get("directory", "data/prints"))
-        emulate = self.options.get("emulate", "QL-700")
-        from .brother import BrotherQLPrinter
+        emulate = str(self.options.get("emulate", "QL-700"))
+        from .phomemo import MODELS as PHOMEMO_MODELS
+        from .phomemo import PhomemoPrinter
 
-        self._media = BrotherQLPrinter(
-            "_emulated", emulate, {"model": emulate, "device": "tcp://emulated"}
-        ).media_list()
+        if emulate.upper() in PHOMEMO_MODELS:
+            self._media = PhomemoPrinter("_emulated", emulate, {"model": emulate, "device": "/dev/null"}, None).media_list()
+        else:
+            from .brother import BrotherQLPrinter
+
+            self._media = BrotherQLPrinter(
+                "_emulated", emulate, {"model": emulate, "device": "tcp://emulated"}
+            ).media_list()
 
     def media_list(self) -> list[Media]:
         return self._media

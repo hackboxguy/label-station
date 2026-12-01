@@ -24,8 +24,9 @@ usage() {
 Usage: sudo $0 [options]
   --hostname NAME   set the Pi's hostname (reachable as NAME.local), e.g. labelpi
   --port N          web app port (default: 80)
-  --model MODEL     Brother model for a new config (default: auto-detect, else QL-700)
-  --no-cups         don't install/configure CUPS printer sharing
+  --model MODEL     printer model for a new config, e.g. QL-700 or M110
+                    (default: auto-detect connected printers, else QL-700)
+  --no-cups         don't install/configure CUPS printer sharing (Brother QL only)
 EOF
 }
 
@@ -47,15 +48,53 @@ command -v apt-get >/dev/null || { echo "This installer supports Debian / Raspbe
 step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 have_systemd() { [[ -d /run/systemd/system ]]; }
 
-detect_model() {
-    local d
-    for d in /sys/bus/usb/devices/*; do
-        if [[ -f "$d/idVendor" && "$(cat "$d/idVendor")" == "04f9" ]]; then
-            local product
-            product="$(cat "$d/product" 2>/dev/null || true)"
-            if [[ "$product" == QL-* ]]; then echo "$product"; return; fi
-        fi
+# Connected USB label printers, one model per line (from the IEEE 1284 device id, e.g.
+# "MFG:Brother;CMD:PT-CBP;MDL:QL-700;" or "MFG: ;CMD:XPP,XL;MDL:M110S;")
+detect_models() {
+    local f id
+    for f in /sys/class/usbmisc/lp*/device/ieee1284_id; do
+        [[ -r "$f" ]] || continue
+        id="$(cat "$f")"
+        if [[ "$id" =~ MDL:([^;]+) ]]; then echo "${BASH_REMATCH[1]}"; fi
     done
+}
+
+printer_kind() {
+    case "$1" in
+        QL-*) echo brother ;;
+        M110|M110S|M120) echo phomemo ;;
+        *) echo unknown ;;
+    esac
+}
+
+# config.yaml entry for one printer model
+printer_entry() {
+    local model="$1"
+    case "$(printer_kind "$model")" in
+        brother)
+            cat <<EOF
+  - id: ${model,,}
+    name: Brother $model
+    driver: brother_ql
+    model: $model
+    device: file:///dev/usb/brother-ql
+    default_media: "62"
+
+EOF
+            ;;
+        phomemo)
+            cat <<EOF
+  - id: ${model,,}
+    name: Phomemo $model
+    driver: phomemo
+    model: $model
+    device: file:///dev/usb/phomemo
+    default_media: "40x30"      # set to the labels you use (e.g. 50x30, 30x20)
+    density: 10                 # 1 (light) .. 15 (dark)
+
+EOF
+            ;;
+    esac
 }
 
 # ---------------------------------------------------------------------------------------
@@ -89,9 +128,23 @@ step "Configuration"
 if [[ -f "$CONF_DIR/config.yaml" ]]; then
     echo "Keeping existing $CONF_DIR/config.yaml"
 else
-    MODEL="${MODEL:-$(detect_model)}"
-    MODEL="${MODEL:-QL-700}"
-    cat >"$CONF_DIR/config.yaml" <<EOF
+    if [[ -n "$MODEL" ]]; then
+        MODELS=("$MODEL")
+    else
+        mapfile -t MODELS < <(detect_models)
+    fi
+    SUPPORTED=()
+    for m in "${MODELS[@]}"; do
+        if [[ "$(printer_kind "$m")" == unknown ]]; then
+            echo "Skipping unsupported printer model: $m"
+        else
+            SUPPORTED+=("$m")
+        fi
+    done
+    [[ ${#SUPPORTED[@]} -gt 0 ]] || { echo "No supported printer detected, configuring a Brother QL-700"; SUPPORTED=(QL-700); }
+    FIRST="${SUPPORTED[0]}"
+    {
+    cat <<EOF
 # label-station configuration (see config.example.yaml in the repository)
 server:
   host: 0.0.0.0
@@ -99,33 +152,32 @@ server:
 
 data_dir: $DATA_DIR
 
-default_printer: brother
+default_printer: ${FIRST,,}
 
 printers:
-  - id: brother
-    name: Brother $MODEL
-    driver: brother_ql
-    model: $MODEL
-    device: file:///dev/usb/lp0
-    default_media: "62"
-
+EOF
+    for m in "${SUPPORTED[@]}"; do printer_entry "$m"; done
+    cat <<EOF
   - id: virtual
     name: Virtual printer (PNG files)
     driver: virtual
-    emulate: $MODEL
-    default_media: "29"
+    emulate: $FIRST
 EOF
-    echo "Wrote $CONF_DIR/config.yaml (printer: $MODEL)"
+    } >"$CONF_DIR/config.yaml"
+    echo "Wrote $CONF_DIR/config.yaml (printers: ${SUPPORTED[*]})"
 fi
 chmod 0644 "$CONF_DIR/config.yaml"
 
 step "USB permissions (udev)"
 install -d /etc/udev/rules.d
 cat >/etc/udev/rules.d/60-label-station.rules <<'EOF'
-# Label printers usable by members of group "lp" (label-station service, CUPS).
-# Brother (QL series): kernel printer device and raw USB (for usb:// / pyusb access)
-SUBSYSTEM=="usbmisc", KERNEL=="lp*", ATTRS{idVendor}=="04f9", GROUP="lp", MODE="0660"
+# Label printers usable by members of group "lp" (label-station service, CUPS), with stable
+# names that don't depend on plug-in order (/dev/usb/lp0, lp1, ... can swap between boots).
+# Brother QL series: kernel printer device and raw USB (for usb:// / pyusb access)
+SUBSYSTEM=="usbmisc", KERNEL=="lp*", ATTRS{ieee1284_id}=="*MDL:QL-*", GROUP="lp", MODE="0660", SYMLINK+="usb/brother-ql"
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="04f9", GROUP="lp", MODE="0660"
+# Phomemo M110 / M110S / M120
+SUBSYSTEM=="usbmisc", KERNEL=="lp*", ATTRS{ieee1284_id}=="*MDL:M1[12]0*", GROUP="lp", MODE="0660", SYMLINK+="usb/phomemo"
 EOF
 if command -v udevadm >/dev/null && have_systemd; then
     udevadm control --reload-rules && udevadm trigger --subsystem-match=usbmisc --subsystem-match=usb || true
@@ -199,7 +251,11 @@ fi
 
 if [[ $WITH_CUPS -eq 1 ]]; then
     step "CUPS printer sharing"
-    "$REPO_DIR/deploy/setup-cups.sh" || echo "CUPS setup did not finish; re-run: sudo $REPO_DIR/deploy/setup-cups.sh"
+    if grep -q "driver: brother_ql" "$CONF_DIR/config.yaml"; then
+        "$REPO_DIR/deploy/setup-cups.sh" || echo "CUPS setup did not finish; re-run: sudo $REPO_DIR/deploy/setup-cups.sh"
+    else
+        echo "Skipped: CUPS sharing is automated for Brother QL printers only (Debian has no Phomemo driver)."
+    fi
 fi
 
 # ---------------------------------------------------------------------------------------

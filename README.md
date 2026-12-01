@@ -24,7 +24,8 @@ or desktop, pick a label type, type, print.
 - **Prefill links** – e.g. `http://pi:8013/?t=device&hostname=nas-01&mac=aa:bb:cc:dd:ee:ff`;
   tabs are bookmarkable (`#batch`, `#network`, `#history`)
 - **REST API + CLI** for scripts, Home Assistant, phone shortcuts
-- **Pluggable printer drivers** – Brother QL today; Phomemo (M110 / Q31) planned
+- **Printer drivers** – Brother QL (300 dpi, status + roll detection) and Phomemo M110 / M110S / M120
+  (203 dpi, USB); several printers can be configured side by side
 - Phone-first responsive UI, light/dark mode, no build step, no cloud
 
 ## Raspberry Pi install
@@ -33,6 +34,8 @@ Tested target: Raspberry Pi 4 with **Raspberry Pi OS Lite (64-bit)**; any Debian
 
 1. Flash Raspberry Pi OS Lite (64-bit) with Raspberry Pi Imager; enable SSH and Wi-Fi/Ethernet there.
 2. Connect the label printer by USB and switch it on (QL-700: Editor Lite LED **off**).
+   Supported: Brother QL series, Phomemo M110 / M110S / M120. The installer detects which one is
+   connected and writes a matching config.
 3. On the Pi:
 
 ```sh
@@ -52,9 +55,9 @@ What the installer sets up:
 | Service | `label-station.service` (systemd, starts on boot, port 80) |
 | Config | `/etc/label-station/config.yaml` (kept on upgrades) |
 | Data | `/var/lib/label-station` (history database) |
-| USB | udev rule `/etc/udev/rules.d/60-label-station.rules` (Brother printers → group `lp`) |
+| USB | udev rule `/etc/udev/rules.d/60-label-station.rules`: group `lp` and stable names `/dev/usb/brother-ql`, `/dev/usb/phomemo` |
 | mDNS | hostname `labelpi.local`, web app advertised as `_http._tcp` |
-| CUPS | shared queue `QL_700` with the `printer-driver-ptouch` driver (`--no-cups` to skip) |
+| CUPS | Brother QL only: shared queue `QL_700` with the `printer-driver-ptouch` driver (`--no-cups` to skip) |
 
 Options: `--hostname NAME`, `--port N` (default 80), `--model QL-xxx`, `--no-cups`.
 **Upgrade:** `cd label-station && git pull && sudo ./deploy/install.sh`.
@@ -69,6 +72,14 @@ CUPS web admin: `https://labelpi.local:631` (log in with your Pi user).
 
 The web app and CUPS share the USB printer: while CUPS prints, the web app may briefly show the
 printer as offline.
+
+### Phomemo M110 / M110S notes
+
+- The printer can't report its paper status or which labels are loaded: choose the label size in
+  the web app (*Labels*), or set `default_media` (e.g. `"40x30"`, `"50x30"`) in
+  `/etc/label-station/config.yaml` and `sudo systemctl restart label-station`.
+- Print darkness: `density: 1..15` (default 10); `media_type: gaps | continuous | marks`.
+- CUPS sharing isn't set up for Phomemo (Debian has no driver for it).
 
 ## Quick start (development)
 
