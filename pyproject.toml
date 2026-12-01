@@ -29,7 +29,7 @@ label-station = "label_station.cli:main"
 include = ["label_station*"]
 
 [tool.setuptools.package-data]
-label_station = ["static/*"]
+label_station = ["static/*", "static/icons/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

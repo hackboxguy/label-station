@@ -14,6 +14,9 @@ const state = {
   batchMap: null, // {key: "<template>|<header line>", mapping: {field: column}}
   batchUrl: null,
   net: { devices: [], selected: new Set(), scannedAt: 0 },
+  icons: null, // icon library index: [{n: name, c: category, t: [tags]}]
+  iconCat: "All",
+  iconPick: null,
 };
 const store = {
   get(key, fallback) {
@@ -343,10 +346,11 @@ function imageFieldEl(f, value) {
   const thumb = el("img", { class: "img-thumb", alt: "Selected image" });
   const file = el("input", { type: "file", accept: "image/*,.svg", hidden: true });
   const pick = el("button", { type: "button", class: "secondary" });
+  const library = el("button", { type: "button", class: "secondary" }, "Icon library…");
   const remove = el("button", { type: "button", class: "link" }, "Remove");
   const info = el("span", { class: "muted small" });
   const box = el("div", { class: "img-drop", title: "Drop an image here" },
-    thumb, el("div", { class: "img-actions" }, pick, remove, info), file, hidden);
+    thumb, el("div", { class: "img-actions" }, el("div", { class: "img-buttons" }, pick, library), remove, info), file, hidden);
   const show = () => {
     const has = !!hidden.value;
     thumb.hidden = !has;
@@ -371,6 +375,17 @@ function imageFieldEl(f, value) {
     }
   };
   pick.addEventListener("click", () => file.click());
+  library.addEventListener("click", () =>
+    openIconLibrary(async (name) => {
+      info.textContent = "Adding icon…";
+      try {
+        const blob = await (await fetch(`icons/${name}.svg`)).blob();
+        await upload(new File([blob], `${name}.svg`, { type: "image/svg+xml" }));
+      } catch (e) {
+        toast(`✗ ${e.message}`, false);
+      }
+    }),
+  );
   remove.addEventListener("click", () => { hidden.value = ""; changed(); });
   file.addEventListener("change", async () => { await upload(file.files[0]); file.value = ""; });
   box.addEventListener("dragover", (e) => { e.preventDefault(); box.classList.add("over"); });
@@ -382,6 +397,63 @@ function imageFieldEl(f, value) {
     box,
     f.help ? el("div", { class: "help" }, f.help) : null,
   );
+}
+
+// ---------------------------------------------------------------------------------------
+// icon library
+const ICON_LIMIT = 240;
+
+async function openIconLibrary(onPick) {
+  state.iconPick = onPick;
+  if (!state.icons) {
+    try {
+      state.icons = await (await api("icons/index.json")).json();
+    } catch (e) {
+      toast("Could not load the icon library: " + e.message, false);
+      return;
+    }
+  }
+  renderIconCats();
+  renderIcons();
+  $("#icon-dialog").showModal();
+  $("#icon-search").focus();
+}
+
+function renderIconCats() {
+  const counts = {};
+  for (const i of state.icons) counts[i.c] = (counts[i.c] || 0) + 1;
+  const cats = ["All", ...Object.keys(counts).sort((a, b) => counts[b] - counts[a])];
+  $("#icon-cats").replaceChildren(
+    ...cats.map((c) => {
+      const b = el("button", { type: "button", class: "tpl" + (c === state.iconCat ? " active" : "") }, c);
+      b.addEventListener("click", () => { state.iconCat = c; renderIconCats(); renderIcons(); });
+      return b;
+    }),
+  );
+}
+
+function renderIcons() {
+  const words = $("#icon-search").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = state.icons.filter((i) =>
+    (state.iconCat === "All" || i.c === state.iconCat) &&
+    words.every((w) => i.n.includes(w) || i.t.some((t) => t.includes(w))),
+  );
+  $("#icon-grid").replaceChildren(
+    ...matches.slice(0, ICON_LIMIT).map((i) => {
+      const b = el("button", { type: "button", class: "icon-cell", title: i.n },
+        el("img", { src: `icons/${i.n}.svg`, alt: "", loading: "lazy" }),
+        el("span", {}, i.n.replace(/^brand-/, "").replace(/-/g, " ")),
+      );
+      b.addEventListener("click", () => {
+        $("#icon-dialog").close();
+        state.iconPick?.(i.n);
+      });
+      return b;
+    }),
+  );
+  $("#icon-more").textContent = matches.length > ICON_LIMIT
+    ? `Showing ${ICON_LIMIT} of ${matches.length} – type to narrow down`
+    : matches.length ? "" : "No icons match.";
 }
 
 function fieldEl(f, value) {
@@ -949,6 +1021,8 @@ function bind() {
   });
   bindBatch();
   bindNetwork();
+  $("#icon-close").addEventListener("click", () => $("#icon-dialog").close());
+  $("#icon-search").addEventListener("input", () => { clearTimeout(state.iconTimer); state.iconTimer = setTimeout(renderIcons, 120); });
   $("#length").addEventListener("input", () => schedulePreview());
   $("#print").addEventListener("click", printLabel);
   $("#clear").addEventListener("click", () => {

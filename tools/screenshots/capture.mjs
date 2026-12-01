@@ -62,6 +62,10 @@ p = await page(`${base}/?t=image&caption=Garden%20shed`, { height: 620 });
   await sleep(2500);
 }
 await p.shot("image.png");
+// ... and its icon library
+await p.js(`[...document.querySelectorAll('.img-actions button')].find((b) => b.textContent.startsWith('Icon library')).click()`);
+await sleep(1500);
+await p.shot("icons.png");
 await p.close();
 
 // Batch tab: network devices as barcode labels, with a column mapping
