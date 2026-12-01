@@ -77,3 +77,10 @@ def test_printers_overview_fields(client):
 def test_status_age_from_server_clock(client):
     st = client.get("/api/printers/virtual/status?fresh=true").json()
     assert st["age_s"] == 0
+
+
+@pytest.mark.parametrize("path", ["/", "/app.js", "/style.css"])
+def test_ui_files_are_revalidated(client, path):
+    r = client.get(path)
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+    assert client.get(path, headers={"If-None-Match": r.headers["etag"]}).status_code == 304

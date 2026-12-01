@@ -55,6 +55,16 @@ class FavoriteRequest(BaseModel):
     favorite: bool
 
 
+class UIStaticFiles(StaticFiles):
+    """Static UI files that browsers revalidate on every load (ETag -> cheap 304), so an
+    updated web app shows up on a normal refresh instead of a stale cached copy."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def _status_dict(status) -> dict:
     """Status plus its age by the server's clock (viewers' clocks may be off)."""
     d = status.to_dict()
@@ -221,5 +231,5 @@ def create_app(config: Config) -> FastAPI:
             raise HTTPException(404, "job not found")
         return {"ok": True}
 
-    app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+    app.mount("/", UIStaticFiles(directory=STATIC_DIR, html=True), name="static")
     return app
