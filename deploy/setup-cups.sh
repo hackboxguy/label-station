@@ -40,7 +40,13 @@ if [[ -n "$ADMIN_USER" && "$ADMIN_USER" != root ]]; then
 fi
 
 # Find the printer. CUPS lists USB printers as usb://Brother/QL-700?serial=...
-URI="$(lpinfo --include-schemes usb -v 2>/dev/null | awk '$2 ~ /^usb:\/\/Brother\/QL/ {print $2; exit}')"
+# cupsctl restarts the scheduler, so give it a few seconds before asking.
+URI=""
+for _ in $(seq 1 10); do
+    URI="$(lpinfo --include-schemes usb -v 2>/dev/null | awk '$2 ~ /^usb:\/\/Brother\/QL/ {print $2; exit}' || true)"
+    [[ -n "$URI" ]] && break
+    sleep 2
+done
 if [[ -z "$URI" ]]; then
     echo "No Brother QL printer found on USB. Switch it on (Editor Lite LED off) and re-run: sudo $0" >&2
     exit 1
@@ -48,7 +54,7 @@ fi
 MODEL="$(sed -E 's#^usb://Brother/([^?]+).*#\1#; s#%20#-#g' <<<"$URI")"   # e.g. QL-700
 QUEUE="${QUEUE:-${MODEL//-/_}}"                                          # e.g. QL_700
 
-PPD="$(lpinfo -m 2>/dev/null | awk -v m="Brother-$MODEL-ptouch" 'index($1, m) {print $1; exit}')"
+PPD="$(lpinfo -m 2>/dev/null | awk -v m="Brother-$MODEL-ptouch" 'index($1, m) {print $1; exit}' || true)"
 if [[ -z "$PPD" ]]; then
     echo "No ptouch driver found for $MODEL (lpinfo -m | grep -i ptouch)" >&2
     exit 1
