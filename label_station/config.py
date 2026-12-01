@@ -21,12 +21,31 @@ class PrinterConfig:
 
 
 @dataclass
+class AuthConfig:
+    """Web login. Passwords are checked by the system (PAM) through a root-owned helper socket."""
+
+    enabled: bool = False
+    users: list[str] = field(default_factory=lambda: ["pi"])
+    session_days: int = 30
+    socket: str = "/run/label-station-auth.sock"
+
+
+@dataclass
+class TLSConfig:
+    cert: str
+    key: str
+    https_port: int = 443  # the plain HTTP port (server.port) then only redirects here
+
+
+@dataclass
 class Config:
     host: str = "0.0.0.0"
     port: int = DEFAULT_PORT
     data_dir: Path = Path("data")
     default_printer: str | None = None
     printers: list[PrinterConfig] = field(default_factory=list)
+    auth: AuthConfig = field(default_factory=AuthConfig)
+    tls: TLSConfig | None = None
 
 
 DEFAULT_PRINTERS = [
@@ -73,10 +92,23 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
     default = raw.get("default_printer") or (ids[0] if ids else None)
     if default not in ids:
         raise ValueError(f"default_printer '{default}' is not a configured printer")
+    auth_raw = raw.get("auth") or {}
+    auth = AuthConfig(
+        enabled=bool(auth_raw.get("enabled", False)),
+        users=[str(u) for u in (auth_raw.get("users") or ["pi"])],
+        session_days=int(auth_raw.get("session_days", 30)),
+        socket=str(auth_raw.get("socket", "/run/label-station-auth.sock")),
+    )
+    tls_raw = raw.get("tls") or {}
+    tls = None
+    if tls_raw.get("cert") and tls_raw.get("key"):
+        tls = TLSConfig(str(tls_raw["cert"]), str(tls_raw["key"]), int(tls_raw.get("https_port", 443)))
     return Config(
         host=str(server.get("host", "0.0.0.0")),
         port=int(server.get("port", DEFAULT_PORT)),
         data_dir=data_dir,
         default_printer=default,
         printers=printers,
+        auth=auth,
+        tls=tls,
     )

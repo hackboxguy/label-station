@@ -68,6 +68,8 @@ offline, battery level, loaded labels.
 - **REST API + CLI** for scripts, Home Assistant, phone shortcuts
 - **Printer drivers** – Brother QL (300 dpi, status + roll detection) and Phomemo M110 / M110S / M120
   (203 dpi, USB); several printers can be configured side by side
+- **Login with the Pi's own account** (same password as SSH, checked by PAM) and **HTTPS**
+  (self-signed certificate made by the installer; plain http:// redirects)
 - Phone-first responsive UI, light/dark mode, no build step, no cloud
 
 ## Raspberry Pi install
@@ -87,21 +89,26 @@ cd label-station
 sudo ./deploy/install.sh --hostname labelpi
 ```
 
-Then open **http://labelpi.local** on your phone or computer.
+Then open **https://labelpi.local** on your phone or computer and log in with your Pi account
+(e.g. `pi` and its SSH password). The certificate is self-signed: the browser warns once – accept
+it (or import `/etc/label-station/tls/cert.pem` on your devices to make the warning go away).
 
 What the installer sets up:
 
 | | |
 |---|---|
 | App | `/opt/label-station` (Python venv), runs as system user `labelstation` (group `lp`) |
-| Service | `label-station.service` (systemd, starts on boot, port 80) |
+| Service | `label-station.service` (systemd, starts on boot; HTTPS on 443, port 80 redirects) |
+| Login | `/etc/pam.d/label-station` + `label-station-auth.socket`: a root-owned helper checks Pi passwords; the web service itself can't read `/etc/shadow` |
+| HTTPS | self-signed certificate in `/etc/label-station/tls/` (`--new-cert` renews it) |
 | Config | `/etc/label-station/config.yaml` (kept on upgrades) |
 | Data | `/var/lib/label-station` (history database) |
 | USB | udev rule `/etc/udev/rules.d/60-label-station.rules`: group `lp` and stable names `/dev/usb/brother-ql`, `/dev/usb/phomemo` |
 | mDNS | hostname `labelpi.local`, web app advertised as `_http._tcp` |
 | CUPS | Brother QL only: shared queue `QL_700` with the `printer-driver-ptouch` driver (`--no-cups` to skip) |
 
-Options: `--hostname NAME`, `--port N` (default 80), `--model MODEL`, `--no-cups`,
+Options: `--hostname NAME`, `--port N` (default 80), `--model MODEL`, `--no-cups`, `--no-login`
+(no login, no HTTPS), `--new-cert`,
 `--reconfigure` (regenerate the config for the printers connected now; the old one is backed up).
 **Upgrade:** `cd label-station && git pull && sudo ./deploy/install.sh`.
 
@@ -191,6 +198,16 @@ Print request body:
 curl -X POST http://pi:8013/api/print -H 'Content-Type: application/json' \
      -d '{"template":"text","data":{"text":"Hello"}}'
 ```
+
+With login enabled (the Pi installer's default), scripts send the same user and password with
+HTTP Basic auth; `-k` accepts the self-signed certificate (or use `--cacert cert.pem`):
+
+```sh
+curl -k -u pi:PASSWORD -X POST https://labelpi.local/api/print -H 'Content-Type: application/json' \
+     -d '{"template":"text","data":{"text":"Hello"}}'
+```
+
+Failed logins are rate-limited (5 per 10 minutes per client, then a 5-minute pause).
 
 ## Updating the screenshots
 

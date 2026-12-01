@@ -8,11 +8,12 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .auth import COOKIE, Authenticator, AuthUnavailable, RateLimiter, SessionSigner, SocketVerifier, parse_basic
 from .batch import MAX_ROWS, parse_rows
 from .images import MAX_UPLOAD_BYTES, ImageError
 from .config import Config
@@ -54,6 +55,11 @@ class BatchPrintRequest(BaseModel):
     cut: bool = True
 
 
+class LoginRequest(BaseModel):
+    user: str = Field(max_length=64)
+    password: str = Field(max_length=512)
+
+
 class FavoriteRequest(BaseModel):
     favorite: bool
 
@@ -75,11 +81,89 @@ def _status_dict(status) -> dict:
     return d
 
 
-def create_app(config: Config) -> FastAPI:
+# reachable without logging in
+PUBLIC_PATHS = {"/login.html", "/style.css", "/api/login", "/api/logout", "/api/health"}
+
+
+def create_app(config: Config, verifier=None) -> FastAPI:
+    """``verifier`` overrides the PAM helper socket (tests, development)."""
     service = LabelService(config)
     scanner = NetworkScanner()
     app = FastAPI(title="label-station", version=__version__)
     app.state.service = service
+
+    # -- login ------------------------------------------------------------------------
+    auth_on = config.auth.enabled
+    if auth_on:
+        authenticator = Authenticator(verifier or SocketVerifier(config.auth.socket), config.auth.users)
+        signer = SessionSigner.from_file(config.data_dir / "session.key")
+        limiter = RateLimiter()
+
+    def client_of(request: Request) -> str:
+        return request.client.host if request.client else "?"
+
+    async def check_password(request: Request, user: str, password: str) -> JSONResponse | None:
+        """None if the credentials are good, else the error response to send."""
+        client = client_of(request)
+        wait = limiter.blocked_for(client)
+        if wait:
+            return JSONResponse({"detail": f"Too many failed logins – try again in {int(wait // 60) + 1} min"}, 429)
+        try:
+            ok = await run_in_threadpool(authenticator.check, user, password)
+        except AuthUnavailable as exc:
+            return JSONResponse({"detail": str(exc)}, 503)
+        if ok:
+            limiter.success(client)
+            return None
+        limiter.failure(client)
+        return JSONResponse({"detail": "Wrong user name or password"}, 401)
+
+    @app.middleware("http")
+    async def require_login(request: Request, call_next):
+        if not auth_on or request.url.path in PUBLIC_PATHS:
+            return await call_next(request)
+        user = signer.user(request.cookies.get(COOKIE))
+        if not user:
+            creds = parse_basic(request.headers.get("authorization"))
+            if creds:  # scripts: curl -u pi:password ...
+                error = await check_password(request, *creds)
+                if error is not None:
+                    if error.status_code == 401:
+                        error.headers["WWW-Authenticate"] = 'Basic realm="label-station"'
+                    return error
+                user = creds[0]
+        if not user:
+            if request.url.path.startswith("/api/"):
+                return JSONResponse({"detail": "Login required"}, 401)
+            target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+            return RedirectResponse(f"/login.html?next={quote(target)}", 303)
+        request.state.user = user
+        return await call_next(request)
+
+    @app.post("/api/login")
+    async def login(req: LoginRequest, request: Request):
+        if not auth_on:
+            return {"user": None, "auth": False}
+        error = await check_password(request, req.user.strip(), req.password)
+        if error is not None:
+            return error
+        response = JSONResponse({"user": req.user.strip(), "auth": True})
+        response.set_cookie(
+            COOKIE, signer.make(req.user.strip(), config.auth.session_days),
+            max_age=config.auth.session_days * 86400, httponly=True, samesite="lax",
+            secure=request.url.scheme == "https", path="/",
+        )
+        return response
+
+    @app.post("/api/logout")
+    def logout():
+        response = JSONResponse({"ok": True})
+        response.delete_cookie(COOKIE, path="/")
+        return response
+
+    @app.get("/api/me")
+    def me(request: Request):
+        return {"user": getattr(request.state, "user", None), "auth": auth_on}
 
     def bad_request(exc: Exception) -> HTTPException:
         return HTTPException(status_code=400, detail=str(exc))

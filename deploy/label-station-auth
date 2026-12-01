@@ -1,0 +1,98 @@
+#!/usr/bin/python3
+"""label-station password check (runs as root, one connection per invocation).
+
+Started by systemd for each connection to /run/label-station-auth.sock
+(label-station-auth.socket, Accept=yes, socket group = the web service user). Reads
+"user\\npassword\\n" from stdin and answers "OK" or "FAIL" on stdout, checking the password
+with PAM (service "label-station", see /etc/pam.d/label-station). The web service itself
+never sees /etc/shadow.
+
+Standard library only (ctypes -> libpam), so it runs with the system python3.
+"""
+import ctypes
+import ctypes.util
+import re
+import sys
+
+USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+PAM_SERVICE = "label-station"
+PAM_PROMPT_ECHO_OFF, PAM_PROMPT_ECHO_ON = 1, 2
+PAM_SUCCESS = 0
+
+
+class PamMessage(ctypes.Structure):
+    _fields_ = [("msg_style", ctypes.c_int), ("msg", ctypes.c_char_p)]
+
+
+class PamResponse(ctypes.Structure):
+    _fields_ = [("resp", ctypes.c_void_p), ("resp_retcode", ctypes.c_int)]
+
+
+CONV_FUNC = ctypes.CFUNCTYPE(
+    ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.POINTER(PamMessage)),
+    ctypes.POINTER(ctypes.POINTER(PamResponse)), ctypes.c_void_p,
+)
+
+
+class PamConv(ctypes.Structure):
+    _fields_ = [("conv", CONV_FUNC), ("appdata_ptr", ctypes.c_void_p)]
+
+
+def pam_check(user: str, password: str, service: str = PAM_SERVICE) -> bool:
+    libpam = ctypes.CDLL(ctypes.util.find_library("pam"))
+    libc = ctypes.CDLL(ctypes.util.find_library("c"))
+    libc.calloc.restype, libc.calloc.argtypes = ctypes.c_void_p, [ctypes.c_size_t, ctypes.c_size_t]
+    libc.strdup.restype, libc.strdup.argtypes = ctypes.c_void_p, [ctypes.c_char_p]
+    libpam.pam_start.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(PamConv), ctypes.POINTER(ctypes.c_void_p)]
+    libpam.pam_authenticate.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    libpam.pam_acct_mgmt.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    libpam.pam_end.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    secret = password.encode()
+
+    @CONV_FUNC
+    def conversation(n, messages, responses, _appdata):
+        # PAM frees the response array and strings: allocate them with the C allocator
+        addr = libc.calloc(n, ctypes.sizeof(PamResponse))
+        responses[0] = ctypes.cast(addr, ctypes.POINTER(PamResponse))
+        for i in range(n):
+            if messages[i].contents.msg_style in (PAM_PROMPT_ECHO_OFF, PAM_PROMPT_ECHO_ON):
+                responses[0][i].resp = libc.strdup(secret)
+        return PAM_SUCCESS
+
+    handle = ctypes.c_void_p()
+    conv = PamConv(conversation, None)
+    if libpam.pam_start(service.encode(), user.encode(), ctypes.byref(conv), ctypes.byref(handle)) != PAM_SUCCESS:
+        return False
+    rc = libpam.pam_authenticate(handle, 0)
+    if rc == PAM_SUCCESS:
+        rc = libpam.pam_acct_mgmt(handle, 0)  # expired / locked accounts are refused
+    libpam.pam_end(handle, rc)
+    return rc == PAM_SUCCESS
+
+
+def parse_request(data: bytes):
+    """(user, password) from b"user\\npassword\\n", or None if malformed / not allowed."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    parts = text.split("\n")
+    if len(parts) < 2:
+        return None
+    user, password = parts[0], parts[1]
+    if not USER_RE.match(user) or user == "root" or not password or len(password) > 512:
+        return None
+    return user, password
+
+
+def main() -> int:
+    data = sys.stdin.buffer.read(1100)
+    request = parse_request(data)
+    ok = bool(request) and pam_check(*request)
+    sys.stdout.write("OK\n" if ok else "FAIL\n")
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

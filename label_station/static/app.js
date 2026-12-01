@@ -32,6 +32,11 @@ async function api(path, opts = {}) {
     ...opts,
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
+  if (res.status === 401 && !path.startsWith("/api/login")) {
+    // session expired / logged out: back to the login page, then return here
+    location.href = `/login.html?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
+    throw new Error("Login required");
+  }
   if (!res.ok) {
     let detail = res.statusText;
     try {
@@ -1145,9 +1150,24 @@ function bind() {
   });
 }
 
+async function showUser() {
+  try {
+    const me = await (await api("/api/me")).json();
+    const btn = $("#logout");
+    btn.hidden = !me.auth;
+    if (!me.auth) return;
+    btn.textContent = `${me.user} ⏻`;
+    btn.addEventListener("click", async () => {
+      await fetch("/api/logout", { method: "POST" });
+      location.href = "/login.html";
+    });
+  } catch { /* not logged in: api() already redirected */ }
+}
+
 async function init() {
   $("#size-mode").value = store.get("sizeMode", "auto");
   bind();
+  showUser();
   try {
     state.templates = await (await api("/api/templates")).json();
     renderTemplateChips();

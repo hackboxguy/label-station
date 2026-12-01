@@ -72,11 +72,9 @@ def main(argv: list[str] | None = None) -> int:
     cmd = args.cmd or "serve"
 
     if cmd == "serve":
-        import uvicorn
+        from .server import serve
 
-        from .api import create_app
-
-        uvicorn.run(create_app(config), host=getattr(args, "host", None) or config.host, port=getattr(args, "port", None) or config.port)
+        serve(config, getattr(args, "host", None), getattr(args, "port", None))
         return 0
 
     from .service import LabelService

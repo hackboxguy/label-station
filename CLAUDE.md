@@ -10,15 +10,15 @@ Private/deployment details for this checkout (Pi address etc.): `CLAUDE.local.md
 - Phases 1–3 done, Phase 4 partly: templates, batch/CSV with column mapping, network scan,
   scanner mode, Printers tab, History with hover/tap previews, Image/logo labels + icon library
   (~1,270 Tabler icons), Brother QL + Phomemo M110S + Phomemo Q31 drivers, Pi installer, CUPS
-  sharing for the Brother. Version in `pyproject.toml` / `label_station/__init__.py`: 0.2.0.
+  sharing for the Brother, web login with the Pi's `pi` account (PAM) + HTTPS (self-signed,
+  port 80 redirects to 443). Version in `pyproject.toml` / `label_station/__init__.py`: 0.2.0.
 - Deployed on a Raspberry Pi 4 (Pi OS Lite 64-bit, Debian 13) with **all three printers**:
   Brother QL-700 (default, 62 mm continuous roll), Phomemo M110S (40x30 labels),
   Phomemo Q31 (12x40 labels). CUPS queue `QL_700` shares the Brother.
 - Open items (details in `docs/PLAN.md`): Q31 first label after a pause loses its start (needs
   the Phomemo app's BLE traffic to fix); HTTPS + phone-camera barcode scanning; Homebox;
-  Home Assistant / phone-shortcut examples; Phomemo over Bluetooth / CUPS; optional web-app
-  password (none today: anyone on the LAN can print; Wi-Fi passwords end up in the history);
-  backups of `/var/lib/label-station`.
+  Home Assistant / phone-shortcut examples; Phomemo over Bluetooth / CUPS; backups of
+  `/var/lib/label-station` (history.db, images/, session.key).
 
 ## Repository map
 
@@ -34,9 +34,12 @@ label_station/
   network.py      LAN scan: UDP sweep -> `ip -j neigh`, PTR via router DNS + mDNS, OUI vendors
   images.py       uploaded image store (content-hash ids, normalised greyscale PNG)
   history.py      SQLite print history (kind single|batch, favourites)
+  auth.py         login: SocketVerifier (PAM helper), signed session cookie, rate limit, Basic auth
+  server.py       uvicorn runner: HTTPS + HTTP->HTTPS redirect thread when `tls:` is configured
   cli.py          serve / status / templates / print / preview
   static/         index.html, app.js, style.css, icons/ (generated – don't edit by hand)
-deploy/install.sh, deploy/setup-cups.sh   Pi/Debian installer (idempotent; --reconfigure)
+deploy/install.sh, deploy/setup-cups.sh   Pi/Debian installer (idempotent; --reconfigure, --no-login)
+deploy/label-station-auth  root PAM helper (stdlib only), run per connection by label-station-auth.socket
 tools/screenshots/  demo_server.py (made-up data) + capture.mjs (CDP) -> docs/screenshots/
 tools/icons/build_icons.py  regenerates static/icons from a Tabler Icons release (sanitises SVG)
 tests/            pytest; conftest has SAMPLES for every template + a sample logo (LOGO_ID)
@@ -78,6 +81,18 @@ tests/            pytest; conftest has SAMPLES for every template + a sample log
   opening the port; first label after a pause loses its start (open issue).
 - Stable device names come from the udev rule written by `install.sh`:
   `/dev/usb/brother-ql`, `/dev/usb/phomemo`, `/dev/phomemo-q31` (group `lp`).
+
+## Login / HTTPS design
+
+- Config `auth:` (enabled, users, session_days, socket) and `tls:` (cert, key, https_port).
+  Off unless configured – the dev box runs without login; the Pi installer adds both blocks.
+- The web service (user `labelstation`, NoNewPrivileges, ProtectSystem=strict) never reads
+  /etc/shadow: it sends "user\npassword\n" to `/run/label-station-auth.sock` (root:labelstation
+  0660); systemd starts `label-station-auth@.service` (root, PrivateNetwork) per connection, which
+  runs PAM service `label-station` (= common-auth + common-account) and answers OK/FAIL.
+- Middleware in `api.py`: session cookie `ls_session` (HMAC, secret in data_dir/session.key) or
+  HTTP Basic; public: `/login.html`, `/style.css`, `/api/login`, `/api/logout`, `/api/health`.
+  Pages redirect to the login page, `/api/*` answers 401. Tests use `create_app(cfg, verifier=StaticVerifier(...))`.
 
 ## Commands
 

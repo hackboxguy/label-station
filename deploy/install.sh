@@ -3,7 +3,7 @@
 #
 #   git clone https://github.com/hackboxguy/label-station.git
 #   cd label-station
-#   sudo ./deploy/install.sh [--hostname labelpi] [--port 80] [--no-cups]
+#   sudo ./deploy/install.sh [--hostname labelpi] [--no-cups] [--no-login]
 #
 # Re-run after `git pull` to upgrade. Existing /etc/label-station/config.yaml is kept.
 set -euo pipefail
@@ -13,6 +13,8 @@ NEW_HOSTNAME=""
 WITH_CUPS=1
 MODEL=""
 RECONFIGURE=0
+WITH_LOGIN=1
+NEW_CERT=0
 
 APP_USER=labelstation
 PREFIX=/opt/label-station
@@ -24,11 +26,13 @@ usage() {
     cat <<EOF
 Usage: sudo $0 [options]
   --hostname NAME   set the Pi's hostname (reachable as NAME.local), e.g. labelpi
-  --port N          web app port (default: 80)
+  --port N          plain HTTP port (default: 80; redirects to HTTPS on 443 when login is on)
   --model MODEL     printer model for a new config, e.g. QL-700 or M110
                     (default: auto-detect connected printers, else QL-700)
   --no-cups         don't install/configure CUPS printer sharing (Brother QL only)
   --reconfigure     rewrite the config for the printers connected now (old one is backed up)
+  --no-login        no web login and no HTTPS (anyone on the network can print)
+  --new-cert        create a new HTTPS certificate (e.g. after changing hostname or IP)
 EOF
 }
 
@@ -39,6 +43,8 @@ while [[ $# -gt 0 ]]; do
         --model) MODEL="$2"; shift 2 ;;
         --no-cups) WITH_CUPS=0; shift ;;
         --reconfigure) RECONFIGURE=1; shift ;;
+        --no-login) WITH_LOGIN=0; shift ;;
+        --new-cert) NEW_CERT=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown option: $1" >&2; usage; exit 2 ;;
     esac
@@ -49,6 +55,27 @@ command -v apt-get >/dev/null || { echo "This installer supports Debian / Raspbe
 [[ "$PORT" =~ ^[0-9]+$ ]] || { echo "--port must be a number" >&2; exit 2; }
 
 step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+ADMIN_USER="${SUDO_USER:-pi}"
+[[ "$ADMIN_USER" == root ]] && ADMIN_USER=pi
+TLS_DIR="$CONF_DIR/tls"
+
+# config.yaml block: web login with Pi accounts + HTTPS
+login_block() {
+    cat <<EOF
+
+# Web login with the Pi's own accounts (same password as SSH), checked by PAM via
+# label-station-auth.socket. Scripts: curl -u $ADMIN_USER:PASSWORD https://...
+auth:
+  enabled: true
+  users: [$ADMIN_USER]
+  session_days: 30
+
+tls:
+  cert: $TLS_DIR/cert.pem
+  key: $TLS_DIR/key.pem
+  https_port: 443      # server.port above then only redirects http:// to https://
+EOF
+}
 have_systemd() { [[ -d /run/systemd/system ]]; }
 
 # Connected USB label printers, one model per line (from the IEEE 1284 device id, e.g.
@@ -124,7 +151,7 @@ step "Installing system packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-    python3 python3-venv python3-pip fonts-dejavu-core avahi-daemon ca-certificates curl ieee-data iproute2 >/dev/null
+    python3 python3-venv python3-pip fonts-dejavu-core avahi-daemon ca-certificates curl ieee-data iproute2 openssl >/dev/null
 
 step "Creating service user '$APP_USER'"
 if ! id "$APP_USER" >/dev/null 2>&1; then
@@ -190,10 +217,82 @@ EOF
     driver: virtual
     emulate: $FIRST
 EOF
+    [[ $WITH_LOGIN -eq 1 ]] && login_block
     } >"$CONF_DIR/config.yaml"
     echo "Wrote $CONF_DIR/config.yaml (printers: ${SUPPORTED[*]})"
 fi
+if [[ $WITH_LOGIN -eq 1 ]] && ! grep -q '^auth:' "$CONF_DIR/config.yaml"; then
+    login_block >>"$CONF_DIR/config.yaml"
+    echo "Added web login (user: $ADMIN_USER) and HTTPS to $CONF_DIR/config.yaml"
+fi
 chmod 0644 "$CONF_DIR/config.yaml"
+TLS_ON=0
+grep -q '^tls:' "$CONF_DIR/config.yaml" && TLS_ON=1
+HTTPS_PORT="$(awk '/^tls:/{t=1} t && /https_port:/{print $2; exit}' "$CONF_DIR/config.yaml")"
+HTTPS_PORT="${HTTPS_PORT:-443}"
+
+if grep -q '^auth:' "$CONF_DIR/config.yaml"; then
+    step "Web login (PAM helper)"
+    install -d -m 0755 /usr/local/libexec
+    install -o root -g root -m 0755 "$REPO_DIR/deploy/label-station-auth" /usr/local/libexec/label-station-auth
+    cat >/etc/pam.d/label-station <<'EOF'
+# label-station web login: the same accounts and passwords as SSH / console logins
+@include common-auth
+@include common-account
+EOF
+    install -d /etc/systemd/system
+    cat >/etc/systemd/system/label-station-auth.socket <<EOF
+[Unit]
+Description=label-station password check (socket for the web service only)
+
+[Socket]
+ListenStream=/run/label-station-auth.sock
+SocketUser=root
+SocketGroup=$APP_USER
+SocketMode=0660
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target
+EOF
+    cat >/etc/systemd/system/label-station-auth@.service <<'EOF'
+[Unit]
+Description=label-station password check
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/label-station-auth
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+EOF
+fi
+
+if [[ $TLS_ON -eq 1 ]]; then
+    step "HTTPS certificate"
+    install -d -o root -g "$APP_USER" -m 0750 "$TLS_DIR"
+    if [[ $NEW_CERT -eq 1 || ! -s "$TLS_DIR/cert.pem" || ! -s "$TLS_DIR/key.pem" ]]; then
+        H="${NEW_HOSTNAME:-$(hostname)}"
+        SAN="DNS:$H.local,DNS:$H,DNS:localhost,IP:127.0.0.1"
+        for ip in $(hostname -I 2>/dev/null); do SAN="$SAN,IP:$ip"; done
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+            -subj "/CN=$H.local" -addext "subjectAltName=$SAN" \
+            -keyout "$TLS_DIR/key.pem" -out "$TLS_DIR/cert.pem" 2>/dev/null
+        echo "Created a self-signed certificate for $SAN (valid 10 years)"
+    else
+        echo "Keeping the existing certificate (--new-cert creates a new one)"
+    fi
+    chown root:"$APP_USER" "$TLS_DIR/key.pem" "$TLS_DIR/cert.pem"
+    chmod 0640 "$TLS_DIR/key.pem"
+    chmod 0644 "$TLS_DIR/cert.pem"
+fi
 
 step "USB permissions (udev)"
 install -d /etc/udev/rules.d
@@ -217,8 +316,8 @@ install -d /etc/systemd/system
 cat >/etc/systemd/system/label-station.service <<EOF
 [Unit]
 Description=label-station label printing web app
-After=network-online.target
-Wants=network-online.target
+After=network-online.target label-station-auth.socket
+Wants=network-online.target label-station-auth.socket
 
 [Service]
 User=$APP_USER
@@ -229,7 +328,7 @@ ExecStart=$PREFIX/venv/bin/label-station --config $CONF_DIR/config.yaml serve
 Restart=on-failure
 RestartSec=3
 Environment=PYTHONUNBUFFERED=1
-# allow binding to port 80 without running as root
+# allow binding to ports 80/443 without running as root
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
@@ -262,8 +361,8 @@ cat >/etc/avahi/services/label-station.service <<EOF
 <service-group>
   <name replace-wildcards="yes">Label Station on %h</name>
   <service>
-    <type>_http._tcp</type>
-    <port>$PORT</port>
+    <type>$([[ $TLS_ON -eq 1 ]] && echo _https._tcp || echo _http._tcp)</type>
+    <port>$([[ $TLS_ON -eq 1 ]] && echo "$HTTPS_PORT" || echo "$PORT")</port>
   </service>
 </service-group>
 EOF
@@ -272,6 +371,9 @@ if have_systemd; then
     systemctl daemon-reload
     systemctl enable --quiet avahi-daemon
     systemctl restart avahi-daemon
+    if [[ -f /etc/systemd/system/label-station-auth.socket ]]; then
+        systemctl enable --quiet --now label-station-auth.socket
+    fi
     systemctl enable --quiet label-station
     systemctl restart label-station
 else
@@ -289,14 +391,22 @@ fi
 
 # ---------------------------------------------------------------------------------------
 HOST="${NEW_HOSTNAME:-$(hostname)}"
-URL="http://$HOST.local"
-[[ "$PORT" != 80 ]] && URL="$URL:$PORT"
+IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+if [[ $TLS_ON -eq 1 ]]; then
+    SCHEME=https; WEB_PORT="$HTTPS_PORT"; DEFAULT_PORT=443
+else
+    SCHEME=http; WEB_PORT="$PORT"; DEFAULT_PORT=80
+fi
+SUFFIX=""
+[[ "$WEB_PORT" != "$DEFAULT_PORT" ]] && SUFFIX=":$WEB_PORT"
+URL="$SCHEME://$HOST.local$SUFFIX"
+HEALTH="$SCHEME://127.0.0.1:$WEB_PORT/api/health"
 if have_systemd; then
     for _ in $(seq 1 30); do
-        curl -fs "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1 && break
+        curl -fsk "$HEALTH" >/dev/null 2>&1 && break
         sleep 1
     done
-    if curl -fs "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+    if curl -fsk "$HEALTH" >/dev/null 2>&1; then
         step "label-station is running"
     else
         step "label-station did not start; check: journalctl -u label-station -e"
@@ -304,7 +414,7 @@ if have_systemd; then
 fi
 cat <<EOF
 
-  Web app:   $URL   (or http://$(hostname -I 2>/dev/null | awk '{print $1}')${PORT/#/:})
+  Web app:   $URL   (or $SCHEME://$IP$SUFFIX)$([[ $TLS_ON -eq 1 ]] && printf '\n  Login:     your Pi account (%s) – the browser warns once about the self-signed certificate' "$ADMIN_USER")
   Config:    $CONF_DIR/config.yaml   (then: sudo systemctl restart label-station)
   Logs:      journalctl -u label-station -f
   CLI:       sudo -u $APP_USER $PREFIX/venv/bin/label-station -c $CONF_DIR/config.yaml status
