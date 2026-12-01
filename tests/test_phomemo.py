@@ -20,6 +20,7 @@ class FakeM110:
         self.slave = slave  # keep open so the raw settings stick
         self.path = os.ttyname(slave)
         self.on, self.lid_open, self.paper = True, False, True
+        self.drop_first = False  # Q31 behaviour: first command after opening the port is lost
         self.received = bytearray()
         self._stop = False
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -42,13 +43,16 @@ class FakeM110:
             self.received += chunk
             pending += chunk
             while True:
-                hits = [(pending.find(q), q) for q in (b"\x1f\x11\x11", b"\x1f\x11\x12", b"\x1f\x11\x08", END)]
+                hits = [(pending.find(q), q) for q in (b"\x1f\x11\x11", b"\x1f\x11\x12", b"\x1f\x11\x08", END, Q_END)]
                 hits = [(i, q) for i, q in hits if i >= 0]
                 if not hits:
                     pending = pending[-4:]
                     break
                 i, q = min(hits)
                 pending = pending[i + len(q):]
+                if self.drop_first:
+                    self.drop_first = False
+                    continue
                 if q == b"\x1f\x11\x11":
                     self._reply(b"\x1a\x06" + (b"\x89" if self.paper else b"\x88"))
                 elif q == b"\x1f\x11\x12":
@@ -66,6 +70,7 @@ class FakeM110:
 
 
 END = b"\x1f\xf0\x05\x00\x1f\xf0\x03\x00"
+Q_END = b"\x1bd\x00"
 
 
 @pytest.fixture
@@ -177,7 +182,7 @@ def test_parse_replies():
 
 def test_bad_options():
     with pytest.raises(ValueError):
-        PhomemoPrinter("x", "x", {"model": "Q31"}, None)
+        PhomemoPrinter("x", "x", {"model": "M02"}, None)
     with pytest.raises(ValueError):
         PhomemoPrinter("x", "x", {"device": "tcp://1.2.3.4:9100"}, None)
 
@@ -187,3 +192,80 @@ def test_virtual_printer_can_emulate_phomemo(tmp_path):
 
     v = VirtualPrinter("v", "V", {"emulate": "M110S", "directory": str(tmp_path)}, None)
     assert v.get_media("40x30").dpi == 203
+
+
+# -- Q30 / Q31 (D-series protocol, USB serial) ------------------------------------------
+@pytest.fixture
+def q31(fake):
+    return PhomemoPrinter("q31", "Q31", {"model": "Q31", "device": f"file://{fake.path}"}, None), fake
+
+
+def test_q31_media(q31):
+    p, _ = q31
+    assert p.default_media == "12x40"
+    m = p.get_media("12x40")
+    assert (m.across_dots, m.along_dots, m.kind) == (96, 320, "die-cut")
+    assert p.get_media("14x40").across_dots == 96  # the head is 12 mm wide
+    assert p.get_media("12").continuous and p.get_media("12").across_dots == 96
+    assert p.get_media("d14").kind == "round"
+
+
+def test_q31_job_bytes(q31, config):
+    p, _ = q31
+    svc = LabelService(config)
+    svc.printers["q31"] = p
+    label = svc.render("text", {"text": "Hi"}, "q31", "12x40")
+    raster = label.raster()
+    assert raster.size == (96, 320)  # a line runs across the 12 mm label
+    data = p.job_bytes([raster], label.media)
+    lines = round(320 * 193 / 203)  # scaled along the feed: the Q31 advances 193 lines/inch
+    assert data.startswith(b"\x1f\x11\x24\x00\x1b@\x1dv0\x00" + (12).to_bytes(2, "little") + lines.to_bytes(2, "little"))
+    assert data.endswith(Q_END) and len(data) == 4 + 2 + 8 + 12 * lines + 3
+    cont = p.get_media("12")
+    data = p.job_bytes([raster], cont)
+    assert not data.endswith(Q_END)  # continuous tape: feed with blank lines, no gap stop
+
+
+@pytest.mark.parametrize("media_id", ["12x40", "12x22", "d14", "15"])
+@pytest.mark.parametrize("template_id", sorted(SAMPLES))
+def test_templates_fit_q31_labels(q31, config, template_id, media_id):
+    p, _ = q31
+    svc = LabelService(config)
+    svc.printers["q31"] = p
+    label = svc.render(template_id, SAMPLES[template_id], "q31", media_id)
+    r = label.raster()
+    assert r.width == label.media.across_dots
+
+
+def test_q31_print(q31, config):
+    p, fake = q31
+    svc = LabelService(config)
+    svc.printers["q31"] = p
+    _, result, _ = svc.print("serial", {"serial": "SN-1"}, "q31", "14x40")
+    assert result.ok and result.message == "Printed 1 label"
+    assert bytes(fake.received).count(Q_END) == 1
+
+
+def test_status_survives_dropped_first_command(q31):
+    p, fake = q31
+    fake.drop_first = True
+    st = p.status(max_age=0)
+    assert st.online and st.ready and "battery" in st.message
+
+
+def test_q31_offset_moves_print_towards_bottom(q31):
+    from PIL import Image, ImageDraw
+
+    p, _ = q31
+    design = Image.new("L", (320, 96), 255)
+    ImageDraw.Draw(design).line([(0, 0), (319, 0)], fill=0)  # line along the label's top edge
+    raster = design.rotate(90, expand=True)  # as the print pipeline does
+    p.feed_dpi = 203  # 1:1 rows, to keep the check simple
+
+    def first_row(offset):
+        p.offset_dots = offset
+        job = p.job_bytes([raster], p.get_media("12x40"))
+        return int.from_bytes(job[14:14 + 12], "big")  # 96 bits, leftmost dot = highest bit
+
+    assert first_row(0) & 1  # the label's top edge is the raster's right-most dot
+    assert first_row(2) == 0b100  # moved 2 dots towards the label's bottom edge

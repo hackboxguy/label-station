@@ -75,6 +75,7 @@ class Printer(ABC):
         self.default_media = default_media
         self._lock = threading.Lock()
         self._status: PrinterStatus | None = None
+        self._printing = False
 
     # -- to implement -----------------------------------------------------------------
     @abstractmethod
@@ -99,10 +100,15 @@ class Printer(ABC):
         cached = self._status
         if cached and time.time() - cached.checked_at < max_age:
             return cached
-        if not self._lock.acquire(blocking=False):
+        # while a job prints, don't queue status reads behind it; otherwise wait for a
+        # concurrent status read to finish and use its result
+        if self._printing or not self._lock.acquire(timeout=6):
             busy = PrinterStatus(**{**(cached.to_dict() if cached else {"online": True, "ready": False}), "busy": True})
-            busy.message = "Printing…"
+            busy.message = "Printing…" if self._printing else "Busy…"
             return busy
+        if self._status is not None and self._status is not cached:  # refreshed while we waited
+            self._lock.release()
+            return self._status
         try:
             self._status = self._safe_read_status()
         finally:
@@ -117,12 +123,15 @@ class Printer(ABC):
 
     def print(self, rasters: list[Image.Image], media: Media, cut: bool = True) -> PrintResult:
         with self._lock:
+            self._printing = True
             try:
                 result = self._print(rasters, media, cut)
             except PrinterError as exc:
                 result = PrintResult(False, str(exc))
             except OSError as exc:
                 result = PrintResult(False, f"Cannot reach printer: {exc}")
+            finally:
+                self._printing = False
             self._status = None  # force a fresh status read
             return result
 

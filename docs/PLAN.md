@@ -60,7 +60,9 @@ Other computers ──IPP──► CUPS (:631) + printer-driver-ptouch ──USB
 - [ ] Homebox (self-hosted home inventory) in Docker; print item/location QR labels from it
 - [ ] Home Assistant `rest_command` example; iOS/Android shortcut examples
 - [x] Phomemo driver: M110 / M110S / M120 over USB (203 dpi, GS v 0 raster); verified on a Pi 4 with an M110S
-- [ ] Phomemo over Bluetooth (M110 BLE / RFCOMM), Q31 (BLE, protocol to be verified)
+- [x] Phomemo Q31 over USB (it is a CDC-ACM serial port, 4c4a:4155): D30-style protocol, status, confirmations
+- [ ] Q31: the first label after a pause loses its beginning (see notes) – needs the Phomemo app's exact job sequence
+- [ ] Phomemo over Bluetooth (M110 BLE / RFCOMM)
 - [ ] CUPS queue for Phomemo (phomemo-tools filter) or an IPP front end in label-station
 
 ## Notes / decisions
@@ -69,6 +71,14 @@ Other computers ──IPP──► CUPS (:631) + printer-driver-ptouch ──USB
   Queries → replies `1A <type> <value>`: `1F 11 11` paper (0x89 ok / 0x88 none), `1F 11 12` lid
   (0x98 closed / 0x99 open), `1F 11 08` battery %, `1F 11 07` firmware, `1F 11 09` serial;
   `1A 0F 0C` is sent after each printed label. USB GET_PORT_STATUS / DLE EOT unsupported.
+- Phomemo Q31 (USB 4c4a:4155 "Jieli", CDC-ACM /dev/ttyACMn, firmware 2.0.3): same 1F 11 xx status
+  replies as the M110S. Job that prints: `1F 11 24 00`, `ESC @`, `GS v 0` raster 12 bytes (96 dots,
+  12 mm head) wide, `ESC d 0`. Paper advance is ~193 lines/inch (head 203 dpi) → rasters rescaled.
+  Measured with ruler labels. 112-dot lines and the M110 command set are rejected (`1A 0B B8`).
+  The first command after opening the port is dropped (status queries absorb it).
+  Open issue: the first label after a pause loses its first ~16 mm (or all of it); every label
+  printed right after another one is correct. Not fixed by ESC @ + wait (prints the same), paced
+  sending (worse, and labels came out ~35 mm) or sending the job start separately (nothing printed).
 - usblp pitfalls: closing the device cancels unfinished transfers (job silently truncated), and in
   non-blocking mode only one transfer can be pending → wait for POLLOUT before each write/close.
 - Short labels: the narrowest Brother QL roll is 12 mm (≈9 mm printable); 62 mm rolls can't be cut

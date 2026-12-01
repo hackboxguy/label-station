@@ -12,6 +12,7 @@ PORT=80
 NEW_HOSTNAME=""
 WITH_CUPS=1
 MODEL=""
+RECONFIGURE=0
 
 APP_USER=labelstation
 PREFIX=/opt/label-station
@@ -27,6 +28,7 @@ Usage: sudo $0 [options]
   --model MODEL     printer model for a new config, e.g. QL-700 or M110
                     (default: auto-detect connected printers, else QL-700)
   --no-cups         don't install/configure CUPS printer sharing (Brother QL only)
+  --reconfigure     rewrite the config for the printers connected now (old one is backed up)
 EOF
 }
 
@@ -36,6 +38,7 @@ while [[ $# -gt 0 ]]; do
         --port) PORT="$2"; shift 2 ;;
         --model) MODEL="$2"; shift 2 ;;
         --no-cups) WITH_CUPS=0; shift ;;
+        --reconfigure) RECONFIGURE=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown option: $1" >&2; usage; exit 2 ;;
     esac
@@ -57,12 +60,20 @@ detect_models() {
         id="$(cat "$f")"
         if [[ "$id" =~ MDL:([^;]+) ]]; then echo "${BASH_REMATCH[1]}"; fi
     done
+    # Phomemo Q30/Q31 show up as a USB serial port (Jieli 4c4a:4155), not as a USB printer
+    local d
+    for d in /sys/bus/usb/devices/*; do
+        if [[ -f "$d/idVendor" && "$(cat "$d/idVendor"):$(cat "$d/idProduct")" == "4c4a:4155" ]]; then
+            echo Q31
+        fi
+    done
 }
 
 printer_kind() {
     case "$1" in
         QL-*) echo brother ;;
         M110|M110S|M120) echo phomemo ;;
+        Q30|Q30S|Q31|D30) echo phomemo-q ;;
         *) echo unknown ;;
     esac
 }
@@ -91,6 +102,17 @@ EOF
     device: file:///dev/usb/phomemo
     default_media: "40x30"      # set to the labels you use (e.g. 50x30, 30x20)
     density: 10                 # 1 (light) .. 15 (dark)
+
+EOF
+            ;;
+        phomemo-q)
+            cat <<EOF
+  - id: ${model,,}
+    name: Phomemo $model
+    driver: phomemo
+    model: $model
+    device: file:///dev/phomemo-q31
+    default_media: "12x40"      # set to the labels you use (e.g. 12x30, 15x40, 12 = continuous)
 
 EOF
             ;;
@@ -125,8 +147,13 @@ tar -C "$REPO_DIR" --exclude=.git --exclude=.venv --exclude=data -cf - . | tar -
 "$PREFIX/venv/bin/label-station" --help >/dev/null
 
 step "Configuration"
+if [[ $RECONFIGURE -eq 1 && -f "$CONF_DIR/config.yaml" ]]; then
+    BACKUP="$CONF_DIR/config.yaml.$(date +%Y%m%d-%H%M%S).bak"
+    mv "$CONF_DIR/config.yaml" "$BACKUP"
+    echo "Backed up the old config to $BACKUP"
+fi
 if [[ -f "$CONF_DIR/config.yaml" ]]; then
-    echo "Keeping existing $CONF_DIR/config.yaml"
+    echo "Keeping existing $CONF_DIR/config.yaml (use --reconfigure to add newly connected printers)"
 else
     if [[ -n "$MODEL" ]]; then
         MODELS=("$MODEL")
@@ -178,9 +205,11 @@ SUBSYSTEM=="usbmisc", KERNEL=="lp*", ATTRS{ieee1284_id}=="*MDL:QL-*", GROUP="lp"
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="04f9", GROUP="lp", MODE="0660"
 # Phomemo M110 / M110S / M120
 SUBSYSTEM=="usbmisc", KERNEL=="lp*", ATTRS{ieee1284_id}=="*MDL:M1[12]0*", GROUP="lp", MODE="0660", SYMLINK+="usb/phomemo"
+# Phomemo Q30 / Q31 (USB serial); keep ModemManager from probing it
+SUBSYSTEM=="tty", ATTRS{idVendor}=="4c4a", ATTRS{idProduct}=="4155", GROUP="lp", MODE="0660", SYMLINK+="phomemo-q31", ENV{ID_MM_DEVICE_IGNORE}="1"
 EOF
 if command -v udevadm >/dev/null && have_systemd; then
-    udevadm control --reload-rules && udevadm trigger --subsystem-match=usbmisc --subsystem-match=usb || true
+    udevadm control --reload-rules && udevadm trigger --subsystem-match=usbmisc --subsystem-match=usb --subsystem-match=tty || true
 fi
 
 step "systemd service"

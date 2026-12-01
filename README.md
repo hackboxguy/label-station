@@ -59,7 +59,8 @@ What the installer sets up:
 | mDNS | hostname `labelpi.local`, web app advertised as `_http._tcp` |
 | CUPS | Brother QL only: shared queue `QL_700` with the `printer-driver-ptouch` driver (`--no-cups` to skip) |
 
-Options: `--hostname NAME`, `--port N` (default 80), `--model QL-xxx`, `--no-cups`.
+Options: `--hostname NAME`, `--port N` (default 80), `--model MODEL`, `--no-cups`,
+`--reconfigure` (regenerate the config for the printers connected now; the old one is backed up).
 **Upgrade:** `cd label-station && git pull && sudo ./deploy/install.sh`.
 
 ### Printing from other computers (CUPS)

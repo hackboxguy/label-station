@@ -1,6 +1,9 @@
-"""Phomemo M110 / M110S / M120 label printers (203 dpi, 48 mm print head) over USB.
+"""Phomemo label printers over USB (203 dpi).
 
-Protocol (as used by https://github.com/vivier/phomemo-tools, GPL-3.0), per label:
+Two protocol families (reverse-engineered by https://github.com/vivier/phomemo-tools and
+https://github.com/peterparnes/phomymo):
+
+M110 / M110S / M120 (48 mm head, USB printer class -> /dev/usb/lpN), per label:
 
     ESC N 0x0D <speed>          print speed
     ESC N 0x04 <density>        print density
@@ -8,8 +11,20 @@ Protocol (as used by https://github.com/vivier/phomemo-tools, GPL-3.0), per labe
     GS v 0 <m> <xL xH> <yL yH>  raster image: bytes per line, number of lines, 1 bit = black dot
     1F F0 05 00 / 1F F0 03 00   end of label (feed to the next gap)
 
-These printers do not answer status requests over USB, so the loaded label size can't be
-detected: the user picks it in the UI (or ``default_media`` in the config).
+Q30 / Q31 / D30 "D-series" (12-15 mm labels, USB serial -> /dev/ttyACMn), per label:
+
+    1F 11 24 00                 start of job
+    ESC @                       initialise
+    GS v 0 ...                  raster, rotated so a line runs across the narrow label (96 dots)
+    ESC d 0                     print, stop at the next gap
+                                (continuous tape: blank lines instead, to feed past the tear edge)
+
+Measured on a Q31: the head is 96 dots (12 mm at 203 dpi) across, but the paper advances at
+~193 lines/inch, so rasters are scaled along the feed (``feed_dpi``) to print true to size.
+Lines wider than the head are rejected (reply 1A 0B B8).
+
+Both answer status queries (1F 11 xx -> 1A <type> <value>) while switched on; see UsbLp.
+The loaded label *size* can't be read: the user picks it (or ``default_media``).
 """
 from __future__ import annotations
 
@@ -17,6 +32,7 @@ import errno
 import os
 import select
 import time
+import tty
 
 from PIL import Image, ImageOps
 
@@ -35,11 +51,47 @@ LABEL_SIZES = [
     (35, 15), (40, 20), (40, 30), (40, 40), (40, 60), (40, 80), (45, 60), (50, 20), (50, 30),
     (50, 50), (50, 70), (50, 80),
 ]
-MODELS = ("M110", "M110S", "M120")
+M_MODELS = ("M110", "M110S", "M120")
+Q_MODELS = ("Q30", "Q30S", "Q31", "D30")
+MODELS = M_MODELS + Q_MODELS
+
+# Q30 / Q31 / D30 labels: (width across the head, length) in mm
+Q_LABEL_SIZES = [(12, 22), (12, 30), (12, 40), (12, 50), (14, 30), (14, 40), (14, 50), (15, 30), (15, 40), (15, 50)]
+Q_TAPE_WIDTHS = (12, 14, 15)
+Q_HEAD_DOTS = 96  # 12 mm
+Q_FEED_DPI = 193  # paper advance (lines per inch), measured on a Q31 (head: 203 dpi)
+Q_FEED_MM = 7  # moves continuous tape past the tear edge
+Q_OFFSET_DOTS = 1  # measured on a Q31: centres the 96-dot print on the 12 mm label
+# Known issue (Q31): the first label after a pause can lose its beginning (the paper isn't at
+# the print position yet). Labels printed right after another one come out correctly. Paced
+# sending made it worse (and shortened labels), so jobs are sent at full speed.
 
 
 def _dots(mm: float) -> int:
     return round(mm * DPI / MM_PER_INCH)
+
+
+def _q_media() -> list[Media]:
+    media = [
+        Media(
+            id=f"{w}x{h}", name=f"{w} × {h} mm labels", kind="die-cut", width_mm=w, length_mm=h,
+            across_dots=min(Q_HEAD_DOTS, _dots(w) // 8 * 8), along_dots=_dots(h), dpi=DPI,
+        )
+        for w, h in Q_LABEL_SIZES
+    ]
+    media.append(
+        Media(id="d14", name="14 mm round labels", kind="round", width_mm=14, length_mm=14,
+              across_dots=Q_HEAD_DOTS, along_dots=Q_HEAD_DOTS, dpi=DPI)
+    )
+    media += [
+        Media(
+            id=f"{w}", name=f"{w} mm continuous", kind="continuous", width_mm=w, length_mm=None,
+            across_dots=min(Q_HEAD_DOTS, _dots(w) // 8 * 8), along_dots=None, dpi=DPI,
+            min_length_dots=_dots(10), max_length_dots=_dots(250),
+        )
+        for w in Q_TAPE_WIDTHS
+    ]
+    return media
 
 
 def _label_media(width: int, height: int) -> Media:
@@ -78,7 +130,7 @@ class PhomemoPrinter(Printer):
             raise ValueError(f"unsupported Phomemo model '{self.model}' (supported: {', '.join(MODELS)})")
         self.device = str(self.options.get("device", "file:///dev/usb/lp0"))
         if not device_path(self.device):
-            raise ValueError("Phomemo printers are supported over USB only (device: file:///dev/usb/lp0)")
+            raise ValueError("Phomemo printers are supported over USB only (e.g. file:///dev/usb/lp0, file:///dev/ttyACM0)")
         self.density = int(self.options.get("density", 10))  # 1 (light) .. 15 (dark)
         self.speed = int(self.options.get("speed", 5))  # 1 (slow) .. 5 (fast)
         media_type = str(self.options.get("media_type", "gaps"))
@@ -87,9 +139,17 @@ class PhomemoPrinter(Printer):
         self.media_type = MEDIA_TYPES[media_type]
         if not 1 <= self.density <= 15 or not 1 <= self.speed <= 5:
             raise ValueError("density must be 1..15 and speed 1..5")
-        self._media = [_label_media(w, h) for w, h in LABEL_SIZES]
-        if self.default_media is None:
-            self.default_media = "40x30"
+        self.family = "q" if self.model in Q_MODELS else "m"
+        if self.family == "q":
+            self._media = _q_media()
+            self.default_media = self.default_media or "12x40"
+            self.feed_dpi = float(self.options.get("feed_dpi", Q_FEED_DPI))
+            # the label sits a little off-centre under the head: move the print across the label
+            # (positive = towards the label's bottom edge, in dots)
+            self.offset_dots = int(self.options.get("offset_dots", Q_OFFSET_DOTS))
+        else:
+            self._media = [_label_media(w, h) for w, h in LABEL_SIZES]
+            self.default_media = self.default_media or "40x30"
 
     def media_list(self) -> list[Media]:
         return self._media
@@ -115,7 +175,9 @@ class PhomemoPrinter(Printer):
             msg += f" · battery {state[R_BATTERY]}%"
         return PrinterStatus(online=True, ready=not errors, errors=errors, message=msg)
 
-    def job_bytes(self, rasters: list[Image.Image]) -> bytes:
+    def job_bytes(self, rasters: list[Image.Image], media: Media | None = None) -> bytes:
+        if self.family == "q":
+            return self._q_job_bytes(rasters, media)
         out = bytearray()
         for img in rasters:
             width_bytes, lines, data = raster_bytes(img)
@@ -128,28 +190,64 @@ class PhomemoPrinter(Printer):
             out += b"\x1f\xf0\x05\x00\x1f\xf0\x03\x00"
         return bytes(out)
 
+    def _q_job_bytes(self, rasters: list[Image.Image], media: Media | None) -> bytes:
+        continuous = bool(media and media.continuous)
+        out = bytearray()
+        for img in rasters:
+            # same orientation as the Phomemo app: the label's top edge leads
+            img = img.rotate(180)
+            if self.offset_dots:  # the design's top is on the raster's right-hand side
+                shifted = Image.new("L", img.size, 255)
+                shifted.paste(img.convert("L"), (-self.offset_dots, 0))
+                img = shifted
+            # the paper advance (feed_dpi) differs from the head's dot pitch: rescale along the feed
+            lines = round(img.height * self.feed_dpi / DPI)
+            if lines != img.height:
+                img = img.convert("L").resize((img.width, lines), Image.Resampling.NEAREST)
+            if continuous:  # blank lines so the end of the label clears the tear edge
+                fed = Image.new("L", (img.width, img.height + round(Q_FEED_MM * self.feed_dpi / MM_PER_INCH)), 255)
+                fed.paste(img, (0, 0))
+                img = fed
+            width_bytes, lines, data = raster_bytes(img)
+            out += b"\x1f\x11\x24\x00\x1b@"
+            out += b"\x1dv0\x00" + width_bytes.to_bytes(2, "little") + lines.to_bytes(2, "little") + data
+            if not continuous:
+                out += b"\x1bd\x00"  # stop at the next gap
+        return bytes(out)
+
     def _print(self, rasters: list[Image.Image], media: Media, cut: bool) -> PrintResult:
-        data = self.job_bytes(rasters)
+        """Send one label at a time and wait for the printer's "printed" reply before the next:
+        accurate counts, and the printer's small buffer is never overrun."""
         n = len(rasters)
+        printed = sent_bytes = 0
         with UsbLp(device_path(self.device)) as dev:
             st = self._to_status(dev.query_state())
             if not st.ready:
                 raise PrinterError(st.message.split(" · ")[0])
-            dev.write(data, timeout=self.write_timeout)
-            printed = 0
-            deadline = time.monotonic() + 10 + 4 * n
-            while printed < n and time.monotonic() < deadline:
-                for kind, value in dev.read_replies(0.5):
-                    if kind == R_PRINTED:
-                        printed += 1
-                    elif kind == R_LID and value == LID_OPEN:
-                        raise PrinterError(f"Lid opened while printing ({printed} of {n} printed)")
-                    elif kind == R_PAPER and value == PAPER_MISSING:
-                        raise PrinterError(f"Ran out of labels ({printed} of {n} printed)")
+            for i, raster in enumerate(rasters):
+                data = self.job_bytes([raster], media)
+                dev.write(data, timeout=self.write_timeout)
+                sent_bytes += len(data)
+                # the first label after an idle period can take a while (engine wake-up)
+                if self._wait_printed(dev, printed, n, timeout=30.0 if i == 0 else 15.0):
+                    printed += 1
         plural = "s" if n != 1 else ""
+        details = {"printed": printed, "bytes": sent_bytes}
         if printed >= n:
-            return PrintResult(True, f"Printed {n} label{plural}", {"printed": printed, "bytes": len(data)})
-        return PrintResult(True, f"Sent {n} label{plural} (the printer confirmed {printed})", {"printed": printed, "bytes": len(data)})
+            return PrintResult(True, f"Printed {n} label{plural}", details)
+        return PrintResult(True, f"Sent {n} label{plural} (the printer confirmed {printed})", details)
+
+    def _wait_printed(self, dev: "UsbLp", printed: int, n: int, timeout: float = 15.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for kind, value in dev.read_replies(0.5):
+                if kind == R_PRINTED:
+                    return True
+                if kind == R_LID and value == LID_OPEN:
+                    raise PrinterError(f"Lid opened while printing ({printed} of {n} printed)")
+                if kind == R_PAPER and value == PAPER_MISSING:
+                    raise PrinterError(f"Ran out of labels ({printed} of {n} printed)")
+        return False
 
     write_timeout = 8.0
 
@@ -193,7 +291,9 @@ class UsbLp:
     """
 
     def __init__(self, path: str):
-        self.fd = open_device(path, os.O_RDWR | os.O_NONBLOCK)
+        self.fd = open_device(path, os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY)
+        if os.isatty(self.fd):  # USB serial (Q30/Q31): raw 8-bit, no echo / line editing
+            tty.setraw(self.fd)
         self._buf = b""
 
     def __enter__(self):
@@ -246,20 +346,30 @@ class UsbLp:
                 break
         return events
 
-    def query_state(self, timeout: float = 0.8) -> dict[int, int]:
-        """{reply type: value} for paper, lid and battery; empty if the printer doesn't answer."""
+    def query_state(self, timeout: float = 0.6, rounds: int = 2) -> dict[int, int]:
+        """{reply type: value} for paper, lid and battery; empty if the printer doesn't answer.
+
+        Replies are matched by type, not order: the Q30/Q31 (USB serial) drop the first command
+        after the port is opened and answer the rest late, so ask again for anything missing.
+        """
         state: dict[int, int] = {}
-        for kind, query in QUERIES.items():
-            if not select.select([], [self.fd], [], timeout)[1]:
+        for _ in range(rounds):
+            missing = [(k, q) for k, q in QUERIES.items() if k not in state]
+            if not missing:
                 break
-            try:
-                os.write(self.fd, query)
-            except BlockingIOError:
+            for kind, query in missing:
+                if not select.select([], [self.fd], [], timeout)[1]:
+                    return state  # not taking data
+                try:
+                    os.write(self.fd, query)
+                except BlockingIOError:
+                    return state
+                end = time.monotonic() + timeout
+                while kind not in state and time.monotonic() < end:
+                    for k, v in self.read_replies(end - time.monotonic()):
+                        state[k] = v
+            if not state and _ > 0:
                 break
-            end = time.monotonic() + timeout
-            while kind not in state and time.monotonic() < end:
-                for k, v in self.read_replies(end - time.monotonic()):
-                    state[k] = v
-            if not state:  # no answer to the first query: switched off
-                break
+        for k, v in self.read_replies(0.2):  # late stragglers
+            state[k] = v
         return state
