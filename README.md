@@ -75,9 +75,13 @@ printer as offline.
 
 ### Phomemo M110 / M110S notes
 
-- The printer can't report its paper status or which labels are loaded: choose the label size in
-  the web app (*Labels*), or set `default_media` (e.g. `"40x30"`, `"50x30"`) in
-  `/etc/label-station/config.yaml` and `sudo systemctl restart label-station`.
+- Status shown in the app: switched off (charging), lid open, no labels detected, battery level.
+  Printing waits for the printer's "label printed" confirmation.
+- The printer can't report which label *size* is loaded: choose it in the web app (*Labels*), or
+  set `default_media` (e.g. `"40x30"`, `"50x30"`) in `/etc/label-station/config.yaml` and
+  `sudo systemctl restart label-station`.
+- If the display says *Chargement* the printer is off and only charging: press its button.
+  If labels aren't detected after loading a roll, open and close the lid.
 - Print darkness: `density: 1..15` (default 10); `media_type: gaps | continuous | marks`.
 - CUPS sharing isn't set up for Phomemo (Debian has no driver for it).
 

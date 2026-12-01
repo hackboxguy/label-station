@@ -1,3 +1,8 @@
+import os
+import select
+import threading
+import tty
+
 import pytest
 
 from label_station.printers.phomemo import PhomemoPrinter, raster_bytes
@@ -6,11 +11,73 @@ from label_station.service import LabelService
 from .conftest import SAMPLES
 
 
+class FakeM110:
+    """Simulated M110S on a pseudo-terminal: answers status queries like the real printer."""
+
+    def __init__(self):
+        self.master, slave = os.openpty()
+        tty.setraw(slave)
+        self.slave = slave  # keep open so the raw settings stick
+        self.path = os.ttyname(slave)
+        self.on, self.lid_open, self.paper = True, False, True
+        self.received = bytearray()
+        self._stop = False
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _reply(self, data):
+        if self.on:
+            os.write(self.master, data)
+
+    def _run(self):
+        pending = b""
+        while not self._stop:
+            r, _, _ = select.select([self.master], [], [], 0.05)
+            if not r:
+                continue
+            try:
+                chunk = os.read(self.master, 65536)
+            except OSError:
+                return
+            self.received += chunk
+            pending += chunk
+            while True:
+                hits = [(pending.find(q), q) for q in (b"\x1f\x11\x11", b"\x1f\x11\x12", b"\x1f\x11\x08", END)]
+                hits = [(i, q) for i, q in hits if i >= 0]
+                if not hits:
+                    pending = pending[-4:]
+                    break
+                i, q = min(hits)
+                pending = pending[i + len(q):]
+                if q == b"\x1f\x11\x11":
+                    self._reply(b"\x1a\x06" + (b"\x89" if self.paper else b"\x88"))
+                elif q == b"\x1f\x11\x12":
+                    self._reply(b"\x1a\x05" + (b"\x99" if self.lid_open else b"\x98"))
+                elif q == b"\x1f\x11\x08":
+                    self._reply(b"\x1a\x04\x50")
+                else:
+                    self._reply(b"\x1a\x0f\x0c")
+
+    def close(self):
+        self._stop = True
+        self._thread.join()
+        os.close(self.master)
+        os.close(self.slave)
+
+
+END = b"\x1f\xf0\x05\x00\x1f\xf0\x03\x00"
+
+
 @pytest.fixture
-def printer(tmp_path):
-    dev = tmp_path / "lp0"
-    dev.write_bytes(b"")
-    return PhomemoPrinter("m110", "M110", {"model": "M110S", "device": f"file://{dev}"}, None), dev
+def fake():
+    f = FakeM110()
+    yield f
+    f.close()
+
+
+@pytest.fixture
+def printer(fake):
+    return PhomemoPrinter("m110", "M110", {"model": "M110S", "device": f"file://{fake.path}"}, None), fake
 
 
 def test_media(printer):
@@ -32,17 +99,43 @@ def test_raster_bytes_black_is_one():
     assert data == bytes([0x80, 0, 0, 0])
 
 
-def test_print_writes_protocol(printer, config):
-    p, dev = printer
+def test_job_bytes_protocol(printer, config):
+    p, _ = printer
     svc = LabelService(config)
     svc.printers["m110"] = p
-    label, result, _ = svc.print("serial", {"serial": "SN-1"}, "m110", "40x30", copies=2)
-    assert result.ok
-    data = dev.read_bytes()
+    label = svc.render("serial", {"serial": "SN-1"}, "m110", "40x30")
+    data = p.job_bytes([label.raster()] * 2)
     header = b"\x1bN\x0d\x05\x1bN\x04\x0a\x1f\x11\x0a\x1dv0\x00" + (38).to_bytes(2, "little") + (240).to_bytes(2, "little")
     assert data.startswith(header)
-    assert data.count(b"\x1f\xf0\x05\x00\x1f\xf0\x03\x00") == 2
+    assert data.count(END) == 2
     assert len(data) == 2 * (len(header) + 38 * 240 + 8)
+
+
+def test_print_waits_for_confirmation(printer, config):
+    p, fake = printer
+    svc = LabelService(config)
+    svc.printers["m110"] = p
+    _, result, _ = svc.print("serial", {"serial": "SN-1"}, "m110", "40x30", copies=2)
+    assert result.ok and result.message == "Printed 2 labels"
+    assert bytes(fake.received).count(END) == 2
+
+
+@pytest.mark.parametrize(
+    "setup,expected",
+    [
+        (lambda f: setattr(f, "lid_open", True), "Lid open"),
+        (lambda f: setattr(f, "paper", False), "No labels detected"),
+        (lambda f: setattr(f, "on", False), "switched off"),
+    ],
+)
+def test_print_refused_when_not_ready(printer, config, setup, expected):
+    p, fake = printer
+    setup(fake)
+    svc = LabelService(config)
+    svc.printers["m110"] = p
+    _, result, _ = svc.print("text", {"text": "x"}, "m110", "40x30")
+    assert not result.ok and expected in result.message
+    assert END not in bytes(fake.received)  # nothing was sent
 
 
 @pytest.mark.parametrize("media_id", ["20x10", "25x10", "40x30", "50x80"])
@@ -56,12 +149,30 @@ def test_templates_fit_phomemo_labels(printer, config, template_id, media_id):
     assert (r.width, r.height) == (label.media.across_dots, label.media.along_dots)
 
 
-def test_status(printer, tmp_path):
-    p, dev = printer
-    assert p.status(max_age=0).ready
-    dev.unlink()
+def test_status(printer):
+    p, fake = printer
+    st = p.status(max_age=0)
+    assert st.ready and st.message == "Ready · battery 80%"
+    fake.lid_open = True
+    st = p.status(max_age=0)
+    assert st.online and not st.ready and st.errors == ["Lid open"]
+    fake.on = False
+    st = p.status(max_age=0)
+    assert not st.online and "switched off" in st.message
+
+
+def test_status_missing_device(tmp_path):
+    p = PhomemoPrinter("m", "M", {"device": f"file://{tmp_path}/nope"}, None)
     st = p.status(max_age=0)
     assert not st.online and "not found" in st.message
+
+
+def test_parse_replies():
+    from label_station.printers.phomemo import parse_replies
+
+    events, rest = parse_replies(bytes.fromhex("1a0689" "1a0598" "00" "1a0f0c" "1a07020203" "1a04"))
+    assert events == [(6, 0x89), (5, 0x98), (15, 0x0C), (7, 2)]
+    assert rest == b"\x1a\x04"
 
 
 def test_bad_options():

@@ -64,8 +64,13 @@ Other computers ──IPP──► CUPS (:631) + printer-driver-ptouch ──USB
 - [ ] CUPS queue for Phomemo (phomemo-tools filter) or an IPP front end in label-station
 
 ## Notes / decisions
-- Phomemo M110S (USB 0483:5740, "Jieli", IEEE 1284 `MDL:M110S`): uses `usblp` like the Brother, but
-  answers no status requests (Phomemo 1F 11 xx, DLE EOT, USB GET_PORT_STATUS all fail) → write-only.
+- Phomemo M110S (USB 0483:5740, "Jieli", IEEE 1284 `MDL:M110S`, firmware 2.2.3) via `usblp`.
+  Answers only while switched on (off + USB = "Chargement"/charging: device present, silent).
+  Queries → replies `1A <type> <value>`: `1F 11 11` paper (0x89 ok / 0x88 none), `1F 11 12` lid
+  (0x98 closed / 0x99 open), `1F 11 08` battery %, `1F 11 07` firmware, `1F 11 09` serial;
+  `1A 0F 0C` is sent after each printed label. USB GET_PORT_STATUS / DLE EOT unsupported.
+- usblp pitfalls: closing the device cancels unfinished transfers (job silently truncated), and in
+  non-blocking mode only one transfer can be pending → wait for POLLOUT before each write/close.
 - Short labels: the narrowest Brother QL roll is 12 mm (≈9 mm printable); 62 mm rolls can't be cut
   shorter than ≈12.7 mm. On short labels, layouts merge lines into fewer rows (min ≈2.4 mm line
   height) instead of shrinking text. 5–9 mm labels need other hardware (P-touch 6/9 mm tape, Phomemo).
