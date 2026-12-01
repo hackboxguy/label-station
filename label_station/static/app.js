@@ -766,6 +766,12 @@ function labelDevice(d) {
 function bindNetwork() {
   $("#n-scan").addEventListener("click", () => scanNetwork(true));
   $("#n-filter").addEventListener("input", renderNetwork);
+  $("#n-batch").addEventListener("click", () => {
+    const rows = state.net.devices.filter((d) => state.net.selected.has(d.ip)).map(deviceLabelData);
+    if (!rows.length) return;
+    showView("batch");
+    loadBatch("device", rows);
+  });
   $("#n-print").addEventListener("click", async () => {
     const rows = state.net.devices.filter((d) => state.net.selected.has(d.ip)).map(deviceLabelData);
     if (rows.length > 5 && !confirm(`Print ${rows.length} device labels?`)) return;

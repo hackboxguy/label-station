@@ -15,7 +15,8 @@ or desktop, pick a label type, type, print.
   62 mm, 29 mm, 12 mm continuous rolls and die-cut labels (62×29, 29×90, …)
 - **Label size**: fit to content, *shortest* (12.7 mm on a QL-700 62 mm roll), or a custom length
 - **Network scan**: lists devices on your LAN with name, IP, MAC and manufacturer
-  (router DHCP names + mDNS, offline MAC vendor database); tap *Label* or tick several and print them all
+  (router DHCP names + mDNS, offline MAC vendor database); tap *Label*, or tick several and print
+  them all at once or *Open in Batch* to review and edit them first
 - **Batch printing**: paste a list or CSV (header row matched to field names), load a CSV file, or
   generate a numbered sequence (`ASSET-0001 … ASSET-0100`); every row is validated before printing
 - **Scanner mode**: with a USB/Bluetooth barcode scanner, scanning a code into a field prints at once

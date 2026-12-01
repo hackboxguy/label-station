@@ -222,6 +222,8 @@ code { font-size: 12px; background: var(--bg); padding: 1px 4px; border-radius: 
 .net-head { display: flex; gap: 12px; align-items: center; }
 .net-head input { flex: 1; }
 #n-bar { justify-content: space-between; }
+#n-bar { flex-wrap: wrap; gap: 8px; }
+#n-bar .n-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 #n-bar .primary { flex: none; padding: 0 20px; }
 
 /* printers overview */
