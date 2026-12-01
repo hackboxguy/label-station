@@ -20,6 +20,49 @@ or desktop, pick a label type, type, print.
 - **Pluggable printer drivers** – Brother QL today; Phomemo (M110 / Q31) planned
 - Phone-first responsive UI, light/dark mode, no build step, no cloud
 
+## Raspberry Pi install
+
+Tested target: Raspberry Pi 4 with **Raspberry Pi OS Lite (64-bit)**; any Debian-based system works.
+
+1. Flash Raspberry Pi OS Lite (64-bit) with Raspberry Pi Imager; enable SSH and Wi-Fi/Ethernet there.
+2. Connect the label printer by USB and switch it on (QL-700: Editor Lite LED **off**).
+3. On the Pi:
+
+```sh
+sudo apt install -y git
+git clone https://github.com/hackboxguy/label-station.git
+cd label-station
+sudo ./deploy/install.sh --hostname labelpi
+```
+
+Then open **http://labelpi.local** on your phone or computer.
+
+What the installer sets up:
+
+| | |
+|---|---|
+| App | `/opt/label-station` (Python venv), runs as system user `labelstation` (group `lp`) |
+| Service | `label-station.service` (systemd, starts on boot, port 80) |
+| Config | `/etc/label-station/config.yaml` (kept on upgrades) |
+| Data | `/var/lib/label-station` (history database) |
+| USB | udev rule `/etc/udev/rules.d/60-label-station.rules` (Brother printers → group `lp`) |
+| mDNS | hostname `labelpi.local`, web app advertised as `_http._tcp` |
+| CUPS | shared queue `QL_700` with the `printer-driver-ptouch` driver (`--no-cups` to skip) |
+
+Options: `--hostname NAME`, `--port N` (default 80), `--model QL-xxx`, `--no-cups`.
+**Upgrade:** `cd label-station && git pull && sudo ./deploy/install.sh`.
+
+### Printing from other computers (CUPS)
+
+`deploy/setup-cups.sh` (run by the installer; re-run it if the printer was off) shares the printer
+over IPP. It shows up automatically on macOS, iOS, Linux and Android (Mopria/IPP) as
+"Brother QL-700 label printer"; on Windows add `http://labelpi.local:631/printers/QL_700`.
+Pick the paper size that matches the loaded roll (e.g. *62mm* continuous, *29x90mm* die-cut).
+CUPS web admin: `https://labelpi.local:631` (log in with your Pi user).
+
+The web app and CUPS share the USB printer: while CUPS prints, the web app may briefly show the
+printer as offline.
+
 ## Quick start (development)
 
 ```sh

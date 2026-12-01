@@ -16,6 +16,7 @@ from ..render import (
     draw_lines,
     fit_lines,
     margin_for,
+    pack_lines,
     qr_image,
 )
 from .base import Field, LabelTemplate, code_and_text, code_size
@@ -116,10 +117,11 @@ class SerialLabel(LabelTemplate):
         H = canvas.height
         m = margin_for(H, canvas.width)
         inner_h = H - 2 * m
-        has_product = bool(d["product"])
+        # short labels (e.g. 12mm tape): skip the product line, keep the number readable
+        has_product = bool(d["product"]) and inner_h >= canvas.mm(12)
         # vertical budget: product 20% | barcode | serial text 22%
         prod_h = int(inner_h * 0.2) if has_product else 0
-        text_h = int(inner_h * 0.22)
+        text_h = max(int(inner_h * 0.22), min(int(inner_h * 0.32), canvas.mm(2.4)))
         gap = max(2, int(inner_h * 0.04))
         bar_h = inner_h - prod_h - text_h - gap * (2 if has_product else 1)
 
@@ -161,7 +163,7 @@ class CableFlag(LabelTemplate):
         m = margin_for(H)
         diameter = max(1.0, d["diameter"] or 6)
         wrap = canvas.mm(math.pi * diameter + 4)
-        lines = [Line(d["text"], "bold", 1.4), Line(d["text2"], "regular", 1.0)]
+        lines = pack_lines([Line(d["text"], "bold", 1.4), Line(d["text2"], "regular", 1.0)], H - 2 * m, canvas.dpi)
         if canvas.width:
             flag_w = max(10, (canvas.width - wrap) // 2)
             fitted = fit_lines(lines, H - 2 * m, flag_w - 2 * m)

@@ -13,7 +13,7 @@ from typing import Any
 from PIL import Image
 
 from ..media import Canvas
-from ..render import WHITE, Line, draw_lines, fit_lines, margin_for
+from ..render import WHITE, Line, draw_lines, fit_lines, margin_for, pack_lines
 
 FIELD_TYPES = ("text", "textarea", "number", "date", "select", "checkbox", "mac")
 
@@ -141,6 +141,7 @@ def code_and_text(
     H = canvas.height
     m = margin_for(H, canvas.width)
     inner_h = H - 2 * m
+    lines = pack_lines(lines, inner_h, canvas.dpi)
     has_text = any(ln.text for ln in lines)
     code_w = code.width if code is not None else 0
     gap = m if (code is not None and has_text) else 0

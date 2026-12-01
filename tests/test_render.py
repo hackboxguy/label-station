@@ -87,3 +87,14 @@ def test_die_cut_canvas(service):
     media = service.printer("virtual").get_media("62x29")
     c = make_canvas(media)
     assert (c.width, c.height, c.rotated) == (696, 271, False)
+
+
+def test_pack_lines_merges_rows_on_short_labels():
+    from label_station.render import Line, pack_lines
+
+    lines = [Line("host", "bold"), Line("a"), Line("b"), Line("c"), Line("d")]
+    assert [ln.text for ln in pack_lines(lines, box_h=700)] == ["host", "a", "b", "c", "d"]
+    packed = pack_lines(lines, box_h=92)  # 12mm tape, ~7.8mm inner height
+    assert len(packed) < 5 and packed[0].text == "host"
+    assert "a  ·  b" in packed[1].text
+    assert [ln.text for ln in pack_lines(lines, box_h=30)] == ["host  ·  a  ·  b  ·  c  ·  d"]

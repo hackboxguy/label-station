@@ -86,6 +86,38 @@ class FittedLine:
     height: int
 
 
+MIN_LINE_MM = 2.4  # smallest line height (ascent + descent) still comfortably readable
+
+
+def pack_lines(lines: list[Line], box_h: int, dpi: int = 300, sep: str = "  ·  ") -> list[Line]:
+    """Merge lines into fewer rows when the label is too short to show each on its own row.
+
+    The first line (usually the title) keeps its own row when there is room for two or more rows;
+    the rest are joined left to right, keeping their order.
+    """
+    lines = [ln for ln in lines if ln.text]
+    min_px = MIN_LINE_MM * dpi / 25.4
+    rows = max(1, int(box_h / (min_px * 1.18)))
+    if len(lines) <= rows:
+        return lines
+
+    def join(group: list[Line]) -> Line:
+        return Line(sep.join(g.text for g in group), group[0].style, max(g.weight for g in group))
+
+    if rows == 1:
+        return [join(lines)]
+    head, rest = lines[0], lines[1:]
+    k = rows - 1
+    size, extra = divmod(len(rest), k)
+    out, i = [head], 0
+    for r in range(k):
+        n = size + (1 if r < extra else 0)
+        if n:
+            out.append(join(rest[i : i + n]))
+        i += n
+    return out
+
+
 def fit_lines(lines: list[Line], box_h: int, box_w: int | None = None, gap_ratio: float = 0.18) -> list[FittedLine]:
     """Size each line to its share of ``box_h``; shrink any line wider than ``box_w``."""
     lines = [ln for ln in lines if ln.text]

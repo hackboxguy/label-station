@@ -44,11 +44,14 @@ Other computers ──IPP──► CUPS (:631) + printer-driver-ptouch ──USB
 - [ ] USB barcode scanner "scan mode" (scan → print without touching the screen)
 - [ ] CSV import / paste a list → batch print (e.g. 20 serial labels), sequential asset numbers
 
-### Phase 3 – Raspberry Pi deployment
-- [ ] `install.sh` for Raspberry Pi OS Lite (Bookworm): venv, systemd service, `lp` group / udev rule
-- [ ] CUPS + `printer-driver-ptouch`, shared queue for "File → Print" from other computers
-- [ ] mDNS name (`labelpi.local`), optional port 80 / HTTPS reverse proxy
-- [ ] Coexistence: web app and CUPS share the USB device (one job at a time)
+### Phase 3 – Raspberry Pi deployment ✅ (needs a test on real Pi hardware)
+- [x] `deploy/install.sh` for Raspberry Pi OS Lite / Debian: venv in /opt, system user, systemd service on port 80, udev rule
+- [x] `deploy/setup-cups.sh`: CUPS + `printer-driver-ptouch`, shared queue for "File → Print" from other computers
+- [x] mDNS: `--hostname labelpi` → `labelpi.local`, avahi `_http._tcp` advertisement
+- [x] Installer tested in an arm64 Debian 13 container (install, re-run/upgrade, service user can print)
+- [ ] Verify on the Pi 4 itself (systemd, udev, CUPS with the real printer)
+- [ ] Optional HTTPS (needed for phone-camera barcode scanning) – Caddy with internal CA
+- [ ] Coexistence check: CUPS's USB backend detaches `usblp` while printing → web app sees the printer briefly offline
 
 ### Phase 4 – inventory and integrations
 - [ ] Homebox (self-hosted home inventory) in Docker; print item/location QR labels from it
@@ -56,6 +59,9 @@ Other computers ──IPP──► CUPS (:631) + printer-driver-ptouch ──USB
 - [ ] Phomemo driver: M110 (USB + BLE, ESC/POS-style raster, 203 dpi), Q31 (BLE, protocol to be verified)
 
 ## Notes / decisions
+- Short labels: the narrowest Brother QL roll is 12 mm (≈9 mm printable); 62 mm rolls can't be cut
+  shorter than ≈12.7 mm. On short labels, layouts merge lines into fewer rows (min ≈2.4 mm line
+  height) instead of shrinking text. 5–9 mm labels need other hardware (P-touch 6/9 mm tape, Phomemo).
 - License: GPL-3.0-only (brother_ql_next is GPL-3.0-only).
 - The QL-700 prints black only (red/black DK-22251 rolls need QL-800+).
 - QL-700 "Editor Lite" mode must be off for Linux printing.
