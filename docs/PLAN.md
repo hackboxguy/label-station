@@ -52,9 +52,10 @@ Other computers ──IPP──► CUPS (:631) + printer-driver-ptouch ──USB
 - [x] mDNS: `--hostname labelpi` → `labelpi.local`, avahi `_http._tcp` advertisement
 - [x] Installer tested in an arm64 Debian 13 container (install, re-run/upgrade, service user can print)
 - [x] Verified on a Pi 4 (Raspberry Pi OS Lite 64-bit, Debian 13) with a Phomemo M110S: install, udev, service, printing
-- [ ] Verify CUPS sharing with the Brother QL-700 on the Pi
+- [x] Verified CUPS sharing with the Brother QL-700 on the Pi (queue `QL_700`, ptouch driver, printed via `lp`)
 - [ ] Optional HTTPS (needed for phone-camera barcode scanning) – Caddy with internal CA
-- [ ] Coexistence check: CUPS's USB backend detaches `usblp` while printing → web app sees the printer briefly offline
+- [x] Coexistence with CUPS: its USB backend detaches `usblp` while printing (device node gone for ~3 s).
+      label-station now reports "In use by another print job" and a web print waits for the CUPS job
 
 ### Phase 4 – inventory and integrations
 - [ ] Homebox (self-hosted home inventory) in Docker; print item/location QR labels from it

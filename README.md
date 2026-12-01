@@ -101,8 +101,8 @@ over IPP. It shows up automatically on macOS, iOS, Linux and Android (Mopria/IPP
 Pick the paper size that matches the loaded roll (e.g. *62mm* continuous, *29x90mm* die-cut).
 CUPS web admin: `https://labelpi.local:631` (log in with your Pi user).
 
-The web app and CUPS share the USB printer: while CUPS prints, the web app may briefly show the
-printer as offline.
+The web app and CUPS share the USB printer: while CUPS prints, the web app shows the printer as
+"In use by another print job" and a label printed from the web app waits for the CUPS job.
 
 ### Phomemo M110 / M110S notes
 

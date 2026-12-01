@@ -20,6 +20,25 @@ from .base import Printer, PrinterError, PrinterStatus, PrintResult, device_path
 log = logging.getLogger(__name__)
 
 STATUS_REQUEST = b"\x1b\x69\x53"  # ESC i S
+BROTHER_USB_VENDOR = "04f9"
+IN_USE = "In use by another print job"
+SYSFS_USB = "/sys/bus/usb/devices"
+
+
+def brother_on_usb(sysfs: str = SYSFS_USB) -> bool:
+    """A Brother device is attached to USB (even if its /dev/usb/lpN node is gone)."""
+    try:
+        entries = os.listdir(sysfs)
+    except OSError:
+        return False
+    for entry in entries:
+        try:
+            with open(os.path.join(sysfs, entry, "idVendor")) as fh:
+                if fh.read().strip() == BROTHER_USB_VENDOR:
+                    return True
+        except OSError:
+            continue
+    return False
 INITIALIZE = b"\x1b\x40"  # ESC @
 RESPONSE_SIZE = 32
 
@@ -179,9 +198,17 @@ class BrotherQLPrinter(Printer):
         msg = "Ready" if not errors else "; ".join(errors)
         return PrinterStatus(online=True, ready=not errors, media_id=media_id, errors=errors, message=msg)
 
+    def _in_use_elsewhere(self) -> bool:
+        """CUPS' USB backend detaches the kernel printer driver while it prints, so the device
+        node disappears although the printer is still plugged in."""
+        path = device_path(self.device)
+        return bool(path) and not os.path.exists(path) and brother_on_usb()
+
     def _read_status(self) -> PrinterStatus:
         if not self.detects_media:
             return PrinterStatus(online=True, ready=True, message="Network printer (status not available)")
+        if self._in_use_elsewhere():
+            return PrinterStatus(online=True, ready=False, busy=True, message=IN_USE)
         with _Transport(self.device) as t:
             return self._to_status(self._query(t))
 
@@ -203,8 +230,16 @@ class BrotherQLPrinter(Printer):
             threshold=50,
         ) or qlr.data
 
+    in_use_wait = 30.0
+
     def _print(self, rasters: list[Image.Image], media: Media, cut: bool) -> PrintResult:
         data = self.build_instructions(rasters, media, cut)
+        # another program (CUPS) is printing: wait for it instead of failing
+        deadline = time.monotonic() + self.in_use_wait
+        while self._in_use_elsewhere():
+            if time.monotonic() > deadline:
+                raise PrinterError(f"{IN_USE} – try again in a moment")
+            time.sleep(0.5)
         with _Transport(self.device) as t:
             if not self.detects_media:
                 t.write(data)
