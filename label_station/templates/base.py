@@ -8,7 +8,7 @@ from __future__ import annotations
 import datetime as _dt
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Callable, Union
 
 from PIL import Image
 
@@ -128,16 +128,37 @@ def normalize_mac(value: str, sep: str = ":") -> str:
     return value
 
 
+CodeArg = Union[Image.Image, Callable[[int], Image.Image], None]
+
+
 def code_and_text(
     canvas: Canvas,
     lines: list[Line],
-    code: Image.Image | None = None,
+    code: CodeArg = None,
     align: str = "left",
 ) -> Image.Image:
     """Common layout: an optional square code (QR) on the left, auto-fitted text on the right.
 
-    ``code`` should be produced for ``code_size(canvas)`` pixels.
+    ``code`` is either a ready image (made for ``code_size(canvas)`` pixels) or a function
+    ``size -> image``. With a function, small fixed-size labels can switch to a stacked layout
+    (code + first lines on top, remaining lines across the full width below) when that keeps
+    the text larger.
     """
+    make_code = code if callable(code) else None
+    if make_code is not None:
+        code = make_code(code_size(canvas))
+    side = _side_by_side(canvas, lines, code, align)
+    if make_code is None or not canvas.width or len([ln for ln in lines if ln.text]) < 3:
+        return side[0]
+    stacked = _stacked(canvas, lines, make_code, align)
+    return stacked[0] if stacked and stacked[1] > side[1] * 1.15 else side[0]
+
+
+def _min_height(fitted) -> int:
+    return min((f.height for f in fitted), default=0)
+
+
+def _side_by_side(canvas: Canvas, lines: list[Line], code: Image.Image | None, align: str) -> tuple[Image.Image, int]:
     H = canvas.height
     m = margin_for(H, canvas.width)
     inner_h = H - 2 * m
@@ -165,7 +186,37 @@ def code_and_text(
     tx = x0 + code_w + gap
     tw = (W - m - tx) if canvas.width else text_w
     draw_lines(img, fitted, tx, m, tw, inner_h, align=align)
-    return img
+    return img, _min_height(fitted)
+
+
+def _stacked(canvas: Canvas, lines: list[Line], make_code: Callable[[int], Image.Image], align: str):
+    """Code + first two lines on top, the other lines full width underneath."""
+    W, H = canvas.width, canvas.height
+    m = margin_for(H, W)
+    inner_w, inner_h = W - 2 * m, H - 2 * m
+    lines = [ln for ln in lines if ln.text]
+    top, bottom = lines[:2], lines[2:]
+    gap = max(2, m // 2)
+    best = None
+    for share in (0.62, 0.55, 0.48):
+        code = make_code(min(int(inner_h * share), int(inner_w * 0.5)))
+        top_h = code.height
+        bottom_h = inner_h - top_h - gap
+        if bottom_h <= 0:
+            continue
+        top_fit = fit_lines(top, top_h, inner_w - code.width - m)
+        bottom_fit = fit_lines(pack_lines(bottom, bottom_h, canvas.dpi), bottom_h, inner_w)
+        score = _min_height(top_fit + bottom_fit)
+        if best is None or score > best[0]:
+            best = (score, code, top_fit, bottom_fit, top_h, bottom_h)
+    if best is None:
+        return None
+    score, code, top_fit, bottom_fit, top_h, bottom_h = best
+    img = Image.new("L", (W, H), WHITE)
+    img.paste(code, (m, m))
+    draw_lines(img, top_fit, m + code.width + m, m, inner_w - code.width - m, top_h, align=align)
+    draw_lines(img, bottom_fit, m, m + top_h + gap, inner_w, bottom_h, align=align)
+    return img, score
 
 
 def code_size(canvas: Canvas, max_share: float = 0.45) -> int:

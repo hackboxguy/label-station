@@ -88,7 +88,7 @@ class DeviceLabel(LabelTemplate):
             Line(f"IP {d['ip']}" if d["ip"] else "", "mono", 1.0),
         ]
         content = self.qr_content(d)
-        code = qr_image(content, code_size(canvas)) if content else None
+        code = (lambda size: qr_image(content, size)) if content else None
         return code_and_text(canvas, lines, code)
 
 
@@ -233,7 +233,7 @@ class StorageLabel(LabelTemplate):
         lines += [Line(c, "regular", 0.8) for c in contents]
         if d["location"]:
             lines.append(Line(f"@ {d['location']}", "regular", 0.8))
-        code = qr_image(d["qr"], code_size(canvas)) if d["qr"] else None
+        code = (lambda size: qr_image(d["qr"], size)) if d["qr"] else None
         return code_and_text(canvas, lines, code)
 
 
@@ -314,7 +314,7 @@ class WifiLabel(LabelTemplate):
             Line(d["ssid"], "bold", 1.0),
             Line(d["password"] if d["show_password"] and d["security"] != "nopass" else "", "mono", 1.0),
         ]
-        return code_and_text(canvas, lines, qr_image(self.payload(d), code_size(canvas)))
+        return code_and_text(canvas, lines, lambda size: qr_image(self.payload(d), size))
 
 
 # --------------------------------------------------------------------------------------
@@ -339,7 +339,7 @@ class TextLabel(LabelTemplate):
             Line(r, d["style"], 1.4 if (i == 0 and d["big_first"] and len(rows) > 1) else 1.0)
             for i, r in enumerate(rows)
         ]
-        code = qr_image(d["qr"], code_size(canvas)) if d["qr"] else None
+        code = (lambda size: qr_image(d["qr"], size)) if d["qr"] else None
         return code_and_text(canvas, lines, code, align=d["align"])
 
 
