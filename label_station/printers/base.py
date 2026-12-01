@@ -49,6 +49,7 @@ class PrinterStatus:
     errors: list[str] = field(default_factory=list)
     message: str = ""
     busy: bool = False
+    battery: int | None = None  # percent, for battery-powered printers
     checked_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict:
@@ -154,6 +155,8 @@ class Printer(ABC):
             "id": self.id,
             "name": self.name,
             "driver": self.driver,
+            "model": self.options.get("model") or self.options.get("emulate"),
+            "device": self.options.get("device") or self.options.get("directory"),
             "detects_media": self.detects_media,
             "default_media": self.default_media,
             "media": [m.to_dict() for m in self.media_list()],

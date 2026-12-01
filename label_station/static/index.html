@@ -15,11 +15,12 @@
       <button class="tab active" data-view="create" role="tab">Create</button>
       <button class="tab" data-view="batch" role="tab">Batch</button>
       <button class="tab" data-view="network" role="tab">Network</button>
+      <button class="tab" data-view="printers" role="tab">Printers</button>
       <button class="tab" data-view="history" role="tab">History</button>
     </nav>
     <div class="printer">
       <select id="printer" aria-label="Printer"></select>
-      <span id="status" class="status" title="Printer status"><i class="dot"></i><span>…</span></span>
+      <button type="button" id="status" class="status" title="Printer status – click for all printers"><i class="dot"></i><span>…</span></button>
     </div>
   </header>
 
@@ -163,6 +164,15 @@
           <button type="button" id="n-print" class="primary">Print device labels</button>
         </div>
       </div>
+    </section>
+
+    <!-- ============================== PRINTERS ============================ -->
+    <section id="view-printers" class="view">
+      <div class="printers-head">
+        <p id="p-summary" class="muted"></p>
+        <button type="button" id="p-refresh" class="secondary">↻ Check all now</button>
+      </div>
+      <div id="p-grid" class="pgrid"></div>
     </section>
 
     <!-- ============================== HISTORY ============================= -->

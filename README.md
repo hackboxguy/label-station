@@ -19,7 +19,9 @@ or desktop, pick a label type, type, print.
 - **Batch printing**: paste a list or CSV (header row matched to field names), load a CSV file, or
   generate a numbered sequence (`ASSET-0001 … ASSET-0100`); every row is validated before printing
 - **Scanner mode**: with a USB/Bluetooth barcode scanner, scanning a code into a field prints at once
-- **Printer status** in the UI (ready / offline / no labels / cover open)
+- **Printers tab**: every configured printer at a glance – ready / offline / needs attention
+  (lid open, no labels), battery level, loaded or configured labels, connection; click the
+  status in the header to open it
 - **History** with one-tap reprint, edit, search and favourites
 - **Prefill links** – e.g. `http://pi:8013/?t=device&hostname=nas-01&mac=aa:bb:cc:dd:ee:ff`;
   tabs are bookmarkable (`#batch`, `#network`, `#history`)

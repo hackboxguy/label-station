@@ -64,3 +64,16 @@ def test_print_history_reprint_favorite(client, tmp_path):
     assert client.get("/api/history?q=nas").json()
     assert client.delete(f"/api/history/{jid}").json()["ok"]
     assert client.post(f"/api/history/{jid}/reprint").status_code == 404
+
+
+def test_printers_overview_fields(client):
+    printers = {p["id"]: p for p in client.get("/api/printers").json()}
+    v = printers["virtual"]
+    assert v["model"] == "QL-700" and v["device"]  # emulated model, output directory
+    assert printers["netql"]["device"] == "tcp://127.0.0.1:9"
+    assert "battery" in v["status"]
+
+
+def test_status_age_from_server_clock(client):
+    st = client.get("/api/printers/virtual/status?fresh=true").json()
+    assert st["age_s"] == 0

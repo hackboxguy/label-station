@@ -173,7 +173,7 @@ class PhomemoPrinter(Printer):
         msg = "; ".join(errors) or "Ready"
         if R_BATTERY in state:
             msg += f" · battery {state[R_BATTERY]}%"
-        return PrinterStatus(online=True, ready=not errors, errors=errors, message=msg)
+        return PrinterStatus(online=True, ready=not errors, errors=errors, message=msg, battery=state.get(R_BATTERY))
 
     def job_bytes(self, rasters: list[Image.Image], media: Media | None = None) -> bytes:
         if self.family == "q":

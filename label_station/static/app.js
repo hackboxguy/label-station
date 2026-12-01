@@ -74,6 +74,7 @@ function mediaById(printer, id) {
 async function loadPrinters() {
   const res = await api("/api/printers");
   state.printers = await res.json();
+  state.printers.forEach((p) => stampStatus(p.status));
   const sel = $("#printer");
   const saved = store.get("printer", null);
   sel.replaceChildren(...state.printers.map((p) => el("option", { value: p.id }, p.name)));
@@ -144,21 +145,108 @@ function sizeModeLabel() {
   return mode === "shortest" ? `shortest (${o.length_mm} mm)` : mode === "custom" && o.length_mm ? `${o.length_mm} mm long` : "fit to content";
 }
 
+/** Traffic-light state of a printer: {cls: ok|warn|bad, label, detail}. */
+function printerState(p) {
+  const st = p?.status || {};
+  if (!p) return { cls: "bad", label: "No printer", detail: "" };
+  if (!st.online) return { cls: "bad", label: "Offline", detail: st.message || "" };
+  if (st.busy) return { cls: "warn", label: st.message || "Busy…", detail: "" };
+  if (!st.ready) return { cls: "bad", label: "Needs attention", detail: st.message || "" };
+  // "Ready · battery 80%": the battery has its own gauge, so only show other details
+  const detail = (st.message || "").replace(/^Ready( · battery \d+%)?$/, "");
+  return { cls: "ok", label: "Ready", detail };
+}
+
 function showStatus() {
   const p = currentPrinter();
   const box = $("#status");
   const text = box.querySelector("span");
-  if (!p) { text.textContent = "No printer"; box.className = "status bad"; return; }
-  const st = p.status || {};
-  const media = mediaById(p, st.media_id);
-  let cls = "ok", msg = st.message || "Ready";
-  if (!st.online) { cls = "bad"; msg = "Offline"; }
-  else if (st.busy) { cls = "warn"; msg = "Printing…"; }
-  else if (!st.ready) { cls = "bad"; }
-  else if (media) msg = `Ready · ${media.name}`;
-  box.className = "status " + cls;
+  const s = printerState(p);
+  const media = p && mediaById(p, p.status?.media_id);
+  let msg = s.label;
+  if (s.cls === "ok") msg = media ? `Ready · ${media.name}` : p.status?.message || "Ready";
+  else if (s.cls === "bad" && s.detail && s.label === "Needs attention") msg = s.detail;
+  box.className = "status " + s.cls;
   text.textContent = msg;
-  box.title = st.message || "";
+  box.title = (p?.status?.message || "") + " – click for all printers";
+}
+
+/** Age of a status reading: server-side age at fetch time + time since the fetch. */
+function ago(st) {
+  if (st?.age_s == null) return "";
+  const s = st.age_s + Math.round((Date.now() - (st._fetched || Date.now())) / 1000);
+  return s < 5 ? "just now" : s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
+}
+
+function stampStatus(st) {
+  if (st) st._fetched = Date.now();
+  return st;
+}
+
+function renderPrinters() {
+  const grid = $("#p-grid");
+  if (!grid) return;
+  const counts = { ok: 0, warn: 0, bad: 0 };
+  const current = currentPrinter()?.id;
+  grid.replaceChildren(
+    ...state.printers.map((p) => {
+      const s = printerState(p);
+      counts[s.cls]++;
+      const st = p.status || {};
+      const loaded = mediaById(p, st.media_id);
+      const fallback = mediaById(p, p.default_media);
+      const rows = [
+        ["Model", [p.model, p.driver].filter(Boolean).join(" · ")],
+        ["Labels", p.driver === "virtual" ? "any size (saved as PNG files)"
+          : loaded ? `${loaded.name} (detected)` : fallback ? `${fallback.name} (set – the printer can't report it)` : "—"],
+        ["Connection", p.device || "—"],
+        ["Checked", ago(st)],
+      ];
+      if (p.detects_media && !loaded) rows[1][1] = fallback ? `${fallback.name} (default)` : "—";
+      const battery = st.battery != null
+        ? el("div", { class: "battery", title: `Battery ${st.battery}%` },
+            el("div", { class: "bar" }, el("i", { style: `width:${Math.max(0, Math.min(100, st.battery))}%`, class: st.battery < 20 ? "low" : "" })),
+            el("span", {}, `${st.battery}%`))
+        : null;
+      const useBtn = el("button", { type: "button", class: "secondary", disabled: p.id === current }, p.id === current ? "Selected" : "Select");
+      useBtn.title = "Use this printer for printing";
+      useBtn.addEventListener("click", () => {
+        $("#printer").value = p.id;
+        $("#printer").dispatchEvent(new Event("change"));
+        showView("create");
+      });
+      const checkBtn = el("button", { type: "button", class: "link", title: "Read the printer's status now" }, "↻ Check");
+      checkBtn.addEventListener("click", () => checkPrinter(p, checkBtn));
+      return el("article", { class: `pcard ${s.cls}` },
+        el("header", {},
+          el("h3", {}, p.name),
+          p.default ? el("span", { class: "badge" }, "default") : null,
+        ),
+        el("div", { class: "pstate" }, el("i", { class: "dot" }), el("strong", {}, s.label), battery),
+        s.detail ? el("p", { class: "pmsg" }, s.detail) : null,
+        el("dl", {}, ...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)])),
+        el("footer", {}, useBtn, checkBtn),
+      );
+    }),
+  );
+  const parts = [];
+  if (counts.ok) parts.push(`${counts.ok} ready`);
+  if (counts.warn) parts.push(`${counts.warn} busy`);
+  if (counts.bad) parts.push(`${counts.bad} need attention or offline`);
+  $("#p-summary").textContent = `${state.printers.length} printer${state.printers.length === 1 ? "" : "s"} configured: ${parts.join(", ")}. Updates every 10 s.`;
+}
+
+async function checkPrinter(p, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
+  try {
+    p.status = stampStatus(await (await api(`/api/printers/${encodeURIComponent(p.id)}/status?fresh=true`)).json());
+  } catch (e) {
+    toast(`Could not check ${p.name}: ${e.message}`, false);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "↻ Check"; }
+  }
+  renderPrinters();
+  showStatus();
 }
 
 async function refreshStatus() {
@@ -168,9 +256,10 @@ async function refreshStatus() {
     const fresh = await res.json();
     for (const f of fresh) {
       const p = state.printers.find((x) => x.id === f.id);
-      if (p) p.status = f.status;
+      if (p) p.status = stampStatus(f.status);
     }
     showStatus();
+    renderPrinters();
     if (currentPrinter()?.status?.media_id !== before) { fillMedia(); schedulePreview(0); }
   } catch { /* server unreachable; try again later */ }
 }
@@ -696,10 +785,18 @@ function showView(name) {
   if (name === "history") loadHistory();
   if (name === "batch") { initBatch(); scheduleBatchParse(0); }
   if (name === "network" && !state.net.scannedAt) scanNetwork(false);
+  if (name === "printers") renderPrinters();
 }
 
 function bind() {
   document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => showView(t.dataset.view)));
+  $("#status").addEventListener("click", () => showView("printers"));
+  $("#p-refresh").addEventListener("click", async () => {
+    const btn = $("#p-refresh");
+    btn.disabled = true;
+    await Promise.all(state.printers.map((p) => checkPrinter(p)));
+    btn.disabled = false;
+  });
   $("#form").addEventListener("input", () => schedulePreview());
   $("#form").addEventListener("change", () => schedulePreview());
   $("#form").addEventListener("submit", (e) => e.preventDefault());

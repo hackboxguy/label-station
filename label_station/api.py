@@ -1,6 +1,7 @@
 """HTTP API and web UI (FastAPI)."""
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any, Literal
 
@@ -54,6 +55,13 @@ class FavoriteRequest(BaseModel):
     favorite: bool
 
 
+def _status_dict(status) -> dict:
+    """Status plus its age by the server's clock (viewers' clocks may be off)."""
+    d = status.to_dict()
+    d["age_s"] = max(0, round(time.time() - status.checked_at))
+    return d
+
+
 def create_app(config: Config) -> FastAPI:
     service = LabelService(config)
     scanner = NetworkScanner()
@@ -76,7 +84,7 @@ def create_app(config: Config) -> FastAPI:
         out = []
         for p in service.printers.values():
             info = p.info()
-            info["status"] = p.status().to_dict()
+            info["status"] = _status_dict(p.status())
             info["default"] = p.id == config.default_printer
             out.append(info)
         return out
@@ -87,7 +95,7 @@ def create_app(config: Config) -> FastAPI:
             p = service.printer(printer_id)
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from None
-        return p.status(max_age=0 if fresh else None).to_dict()
+        return _status_dict(p.status(max_age=0 if fresh else None))
 
     @app.post("/api/preview")
     def preview(req: RenderRequest):
