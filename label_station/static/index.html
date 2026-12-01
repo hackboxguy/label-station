@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f2937">
+  <title>Label Station</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏷️</text></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">🏷️ <span>Label Station</span></div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-view="create" role="tab">Create</button>
+      <button class="tab" data-view="history" role="tab">History</button>
+    </nav>
+    <div class="printer">
+      <select id="printer" aria-label="Printer"></select>
+      <span id="status" class="status" title="Printer status"><i class="dot"></i><span>…</span></span>
+    </div>
+  </header>
+
+  <main>
+    <section id="view-create" class="view active">
+      <div class="templates" id="templates" role="listbox" aria-label="Label type"></div>
+
+      <div class="workspace">
+        <form id="form" class="card form" autocomplete="off">
+          <div class="form-head">
+            <h2 id="tpl-name"></h2>
+            <button type="button" id="clear" class="link">Clear</button>
+          </div>
+          <p id="tpl-desc" class="muted"></p>
+          <div id="fields"></div>
+        </form>
+
+        <div class="card preview-card">
+          <div class="preview-head">
+            <h2>Preview</h2>
+            <span id="size" class="muted"></span>
+          </div>
+          <div class="preview" id="preview-box">
+            <img id="preview" alt="Label preview">
+            <p id="preview-msg" class="muted"></p>
+          </div>
+
+          <div class="options">
+            <label>Labels
+              <select id="media"></select>
+            </label>
+            <label id="orient-wrap">Text direction
+              <select id="orientation">
+                <option value="auto">Auto</option>
+                <option value="banner">Along the tape</option>
+                <option value="across">Across the tape</option>
+              </select>
+            </label>
+            <label id="length-wrap">Length (mm)
+              <input id="length" type="number" min="0" max="1000" step="1" placeholder="auto" inputmode="numeric">
+            </label>
+          </div>
+
+          <div class="printbar">
+            <div class="stepper" aria-label="Copies">
+              <button type="button" id="minus" aria-label="Fewer copies">−</button>
+              <input id="copies" type="number" value="1" min="1" max="100" inputmode="numeric" aria-label="Copies">
+              <button type="button" id="plus" aria-label="More copies">+</button>
+            </div>
+            <button type="button" id="print" class="primary">Print</button>
+          </div>
+          <p class="hint muted">Tip: <kbd>Ctrl</kbd> + <kbd>Enter</kbd> prints.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-history" class="view">
+      <div class="card">
+        <div class="history-head">
+          <input id="search" type="search" placeholder="Search history…" aria-label="Search history">
+          <label class="toggle"><input id="fav-only" type="checkbox"> ★ Favourites</label>
+        </div>
+        <ul id="history" class="history"></ul>
+        <p id="history-empty" class="muted center" hidden>No labels printed yet.</p>
+      </div>
+    </section>
+  </main>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

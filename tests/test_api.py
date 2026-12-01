@@ -1,0 +1,66 @@
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from label_station.api import create_app
+
+
+@pytest.fixture
+def client(config):
+    return TestClient(create_app(config))
+
+
+def test_index_and_health(client):
+    assert client.get("/").status_code == 200
+    assert client.get("/api/health").json()["ok"]
+
+
+def test_templates(client):
+    ids = {t["id"] for t in client.get("/api/templates").json()}
+    assert {"device", "serial", "cable", "wifi", "food"} <= ids
+
+
+def test_printers(client):
+    printers = {p["id"]: p for p in client.get("/api/printers").json()}
+    assert printers["virtual"]["default"] is True
+    assert printers["virtual"]["status"]["ready"] is True
+    assert any(m["id"] == "29x90" for m in printers["virtual"]["media"])
+    # network Brother printers have no status channel; reported as reachable-unknown
+    assert printers["netql"]["detects_media"] is False
+
+
+def test_preview_png(client):
+    r = client.post("/api/preview", json={"template": "text", "data": {"text": "Hi"}, "media": "29"})
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/png"
+    assert float(r.headers["x-label-height-mm"]) > 20
+
+
+def test_preview_validation_error(client):
+    r = client.post("/api/preview", json={"template": "serial", "data": {}})
+    assert r.status_code == 400
+    assert "required" in r.json()["detail"]
+    r = client.post("/api/preview", json={"template": "nope"})
+    assert r.status_code == 400
+
+
+def test_print_history_reprint_favorite(client, tmp_path):
+    r = client.post("/api/print", json={"template": "device", "data": {"hostname": "nas-01", "mac": "aabbccddeeff"}, "copies": 2})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] and body["media"] == "62"
+    files = body["details"]["files"]
+    assert len(files) == 2
+    assert Image.open(files[0]).width == 696
+
+    hist = client.get("/api/history").json()
+    assert hist[0]["title"] == "nas-01" and hist[0]["copies"] == 2
+
+    jid = hist[0]["id"]
+    assert client.post(f"/api/history/{jid}/reprint?copies=1").json()["ok"]
+    assert client.post(f"/api/history/{jid}/favorite", json={"favorite": True}).json()["ok"]
+    favs = client.get("/api/history?favorites=true").json()
+    assert [j["id"] for j in favs] == [jid]
+    assert client.get("/api/history?q=nas").json()
+    assert client.delete(f"/api/history/{jid}").json()["ok"]
+    assert client.post(f"/api/history/{jid}/reprint").status_code == 404

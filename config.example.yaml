@@ -1,0 +1,26 @@
+# label-station configuration. Copy to config.yaml and adjust.
+
+server:
+  host: 0.0.0.0        # listen on all interfaces (use 127.0.0.1 for local only)
+  port: 8013
+
+data_dir: ./data       # print history database and virtual-printer output
+
+default_printer: ql700
+
+printers:
+  # Brother QL over USB using the Linux printer device (status + automatic roll detection).
+  # The user running label-station needs access to /dev/usb/lp0 (member of group "lp").
+  - id: ql700
+    name: Brother QL-700
+    driver: brother_ql
+    model: QL-700                 # QL-500 ... QL-1110NWB
+    device: file:///dev/usb/lp0   # or usb://0x04f9:0x2042 (pyusb), or tcp://192.168.1.20:9100
+    default_media: "62"           # used when the printer cannot report the loaded roll
+
+  # Virtual printer: renders labels to PNG files in data_dir/prints. Handy for testing.
+  - id: virtual
+    name: Virtual printer (PNG files)
+    driver: virtual
+    emulate: QL-700               # offers the same label sizes as this Brother model
+    default_media: "29"

@@ -1,0 +1,131 @@
+"""Printer driver interface.
+
+To add a printer family (e.g. Phomemo M110 over USB/Bluetooth), subclass :class:`Printer`,
+implement ``media_list``, ``_read_status`` and ``_print``, and register the class in
+``label_station.printers.DRIVERS``.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from abc import ABC, abstractmethod
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from PIL import Image
+
+from ..media import Media
+
+
+class PrinterError(Exception):
+    pass
+
+
+@dataclass
+class PrinterStatus:
+    online: bool
+    ready: bool
+    media_id: str | None = None  # media detected in the printer, if the printer reports it
+    errors: list[str] = field(default_factory=list)
+    message: str = ""
+    busy: bool = False
+    checked_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class PrintResult:
+    ok: bool
+    message: str
+    details: dict[str, Any] = field(default_factory=dict)
+
+
+class Printer(ABC):
+    driver = ""
+    #: whether the printer can tell us which media is loaded
+    detects_media = False
+    status_max_age = 5.0
+
+    def __init__(self, id: str, name: str, options: dict[str, Any] | None = None, default_media: str | None = None):
+        self.id = id
+        self.name = name
+        self.options = dict(options or {})
+        self.default_media = default_media
+        self._lock = threading.Lock()
+        self._status: PrinterStatus | None = None
+
+    # -- to implement -----------------------------------------------------------------
+    @abstractmethod
+    def media_list(self) -> list[Media]: ...
+
+    @abstractmethod
+    def _read_status(self) -> PrinterStatus: ...
+
+    @abstractmethod
+    def _print(self, rasters: list[Image.Image], media: Media, cut: bool) -> PrintResult:
+        """Send ready-made rasters (width == media.across_dots, black/white 'L' images)."""
+
+    # -- public API -------------------------------------------------------------------
+    def get_media(self, media_id: str) -> Media:
+        for m in self.media_list():
+            if m.id == media_id:
+                return m
+        raise ValueError(f"printer '{self.id}' does not support media '{media_id}'")
+
+    def status(self, max_age: float | None = None) -> PrinterStatus:
+        max_age = self.status_max_age if max_age is None else max_age
+        cached = self._status
+        if cached and time.time() - cached.checked_at < max_age:
+            return cached
+        if not self._lock.acquire(blocking=False):
+            busy = PrinterStatus(**{**(cached.to_dict() if cached else {"online": True, "ready": False}), "busy": True})
+            busy.message = "Printing…"
+            return busy
+        try:
+            self._status = self._safe_read_status()
+        finally:
+            self._lock.release()
+        return self._status
+
+    def _safe_read_status(self) -> PrinterStatus:
+        try:
+            return self._read_status()
+        except Exception as exc:  # device unplugged, permission denied, ...
+            return PrinterStatus(online=False, ready=False, message=str(exc) or exc.__class__.__name__)
+
+    def print(self, rasters: list[Image.Image], media: Media, cut: bool = True) -> PrintResult:
+        with self._lock:
+            try:
+                result = self._print(rasters, media, cut)
+            except PrinterError as exc:
+                result = PrintResult(False, str(exc))
+            except OSError as exc:
+                result = PrintResult(False, f"Cannot reach printer: {exc}")
+            self._status = None  # force a fresh status read
+            return result
+
+    def resolve_media(self, media_id: str | None = None) -> Media:
+        if media_id:
+            return self.get_media(media_id)
+        if self.detects_media:
+            st = self.status()
+            if st.media_id:
+                try:
+                    return self.get_media(st.media_id)
+                except ValueError:
+                    pass
+        if self.default_media:
+            return self.get_media(self.default_media)
+        return self.media_list()[0]
+
+    def info(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "driver": self.driver,
+            "detects_media": self.detects_media,
+            "default_media": self.default_media,
+            "media": [m.to_dict() for m in self.media_list()],
+        }

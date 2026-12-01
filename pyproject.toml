@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "label-station"
+version = "0.1.0"
+description = "Self-hosted label printing station: web app + API for Brother QL, Phomemo and other label printers"
+readme = "README.md"
+license = "GPL-3.0-only"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+    "pillow>=10.1",
+    "qrcode>=7.4",
+    "python-barcode>=0.15",
+    "pyyaml>=6.0",
+    "brother_ql_next>=0.12",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+label-station = "label_station.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["label_station*"]
+
+[tool.setuptools.package-data]
+label_station = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
