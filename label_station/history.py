@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     ok          INTEGER NOT NULL,
     message     TEXT    NOT NULL DEFAULT '',
     favorite    INTEGER NOT NULL DEFAULT 0,
-    kind        TEXT    NOT NULL DEFAULT 'single'   -- 'single' | 'batch' (data = {"rows": [...]})
+    kind        TEXT    NOT NULL DEFAULT 'single',  -- 'single' | 'batch' (data = {"rows": [...]})
+    state       TEXT    NOT NULL DEFAULT 'printed'  -- printed | failed | queued | printing | cancelled
 );
 CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created_at DESC);
 """
@@ -41,6 +42,12 @@ class History:
             if "kind" not in cols:  # databases created by v0.1
                 self._db.execute("ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'single'")
                 self._db.commit()
+            if "state" not in cols:  # databases created before the print queue
+                self._db.execute("ALTER TABLE jobs ADD COLUMN state TEXT NOT NULL DEFAULT 'printed'")
+                self._db.execute("UPDATE jobs SET state = CASE WHEN ok THEN 'printed' ELSE 'failed' END")
+                self._db.commit()
+            self._db.execute("CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state)")
+            self._db.commit()
 
     def add(self, **job: Any) -> int:
         job = dict(job)
@@ -70,6 +77,30 @@ class History:
         with self._lock:
             rows = self._db.execute(sql, args).fetchall()
         return [self._row(r) for r in rows]
+
+    def queued(self, printer: str | None = None) -> list[dict]:
+        """Jobs waiting for their printer, oldest first."""
+        sql = "SELECT * FROM jobs WHERE state = 'queued'"
+        args: list[Any] = []
+        if printer:
+            sql += " AND printer = ?"
+            args.append(printer)
+        with self._lock:
+            rows = self._db.execute(sql + " ORDER BY created_at ASC, id ASC", args).fetchall()
+        return [self._row(r) for r in rows]
+
+    def update(self, job_id: int, only_if_state: str | None = None, **fields: Any) -> bool:
+        """Change a job; with ``only_if_state`` only if it is still in that state (no races)."""
+        if not fields:
+            return False
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        sql = f"UPDATE jobs SET {sets} WHERE id = ?"
+        args = list(fields.values()) + [job_id]
+        if only_if_state:
+            sql += " AND state = ?"
+            args.append(only_if_state)
+        with self._lock, self._db:
+            return self._db.execute(sql, args).rowcount > 0
 
     def set_favorite(self, job_id: int, favorite: bool) -> bool:
         with self._lock, self._db:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -58,6 +59,9 @@ class LabelService:
         self.history = History(config.data_dir / "history.db")
         self.images = ImageStore(config.data_dir / "images")
         set_store(self.images)
+        from .jobqueue import JobQueue
+
+        self.queue = JobQueue(self)
 
     def printer(self, printer_id: str | None) -> Printer:
         pid = printer_id or self.config.default_printer
@@ -86,6 +90,36 @@ class LabelService:
         design = binarize(template.render(cleaned, canvas))
         return RenderedLabel(template, cleaned, printer, media, canvas, design)
 
+    # -- printing (with a queue for printers that are off / need attention) ----------------
+    def availability(self, printer: Printer, fresh: bool = False) -> tuple[bool, str]:
+        """(can print now, why not). A printer that is busy printing counts as available:
+        the printer lock makes the next job wait for it."""
+        st = printer.status(max_age=0 if fresh else None)
+        if st.busy or (st.online and st.ready):
+            return True, ""
+        why = re.sub(r" · battery \d+%$", "", st.message or "")  # the battery level isn't a reason
+        return False, why or ("switched off or unplugged" if not st.online else "not ready")
+
+    def _queue(self, target: Printer, why: str, job: dict) -> tuple[PrintResult, int]:
+        why = why or "earlier jobs are waiting"
+        job_id = self.history.add(**job, ok=0, state="queued", message=f"Waiting: {why}")
+        self.queue.wake()
+        return PrintResult(True, f"Waiting for {target.name} ({why}) – it prints when the printer is ready",
+                           {"queued": True, "reason": why}), job_id
+
+    def _submit(self, printer: Printer, rasters: list[Image.Image], media: Media, cut: bool, job: dict) -> tuple[PrintResult, int]:
+        """Print now, or queue the job if the printer can't print (or others are waiting)."""
+        ready, why = self.availability(printer)
+        if not ready or self.history.queued(printer.id):
+            return self._queue(printer, why, job)
+        result = printer.print(rasters, media, cut=cut)
+        if not result.ok:
+            ready, why = self.availability(printer, fresh=True)
+            if not ready:  # switched off / lid opened just now: keep the job
+                return self._queue(printer, why, job)
+        job_id = self.history.add(**job, ok=int(result.ok), state="printed" if result.ok else "failed", message=result.message)
+        return result, job_id
+
     def print(
         self,
         template_id: str,
@@ -98,33 +132,15 @@ class LabelService:
         cut: bool = True,
     ) -> tuple[RenderedLabel, PrintResult, int]:
         label = self.render(template_id, data, printer_id, media_id, orientation, length_mm)
-        result = label.printer.print([label.raster()] * copies, label.media, cut=cut)
-        job_id = self.history.add(
-            template=label.template.id,
-            title=label.template.summary(label.data),
-            data=data or {},
-            printer=label.printer.id,
-            media=label.media.id,
-            orientation=orientation,
-            length_mm=length_mm,
-            copies=copies,
-            ok=int(result.ok),
-            message=result.message,
+        job = dict(
+            template=label.template.id, title=label.template.summary(label.data), data=data or {},
+            printer=label.printer.id, media=label.media.id, orientation=orientation,
+            length_mm=length_mm, copies=copies,
         )
+        result, job_id = self._submit(label.printer, [label.raster()] * copies, label.media, cut, job)
         return label, result, job_id
 
-    def print_batch(
-        self,
-        template_id: str,
-        rows: list[dict[str, Any]],
-        printer_id: str | None = None,
-        media_id: str | None = None,
-        orientation: str = "auto",
-        length_mm: float | None = None,
-        copies: int = 1,
-        cut: bool = True,
-    ) -> tuple[list[RenderedLabel], PrintResult, int]:
-        """Print one label per row as a single printer job. All rows are validated first."""
+    def _render_batch(self, template_id, rows, printer_id, media_id, orientation, length_mm, copies) -> list[RenderedLabel]:
         from .batch import MAX_ROWS
 
         if not rows:
@@ -138,24 +154,41 @@ class LabelService:
             except ValueError as exc:
                 raise ValueError(f"row {i}: {exc}") from None
             media_id = media_id or labels[0].media.id  # resolve the loaded roll once
+        return labels
+
+    def print_batch(
+        self,
+        template_id: str,
+        rows: list[dict[str, Any]],
+        printer_id: str | None = None,
+        media_id: str | None = None,
+        orientation: str = "auto",
+        length_mm: float | None = None,
+        copies: int = 1,
+        cut: bool = True,
+    ) -> tuple[list[RenderedLabel], PrintResult, int]:
+        """Print one label per row as a single printer job. All rows are validated first."""
+        labels = self._render_batch(template_id, rows, printer_id, media_id, orientation, length_mm, copies)
         first = labels[0]
-        rasters = [lbl.raster() for lbl in labels for _ in range(copies)]
-        result = first.printer.print(rasters, first.media, cut=cut)
         summaries = [first.template.summary(lbl.data) for lbl in labels]
         title = f"{len(labels)} × {first.template.name}: {summaries[0]}"
         if len(summaries) > 1:
             title += f" … {summaries[-1]}"
-        job_id = self.history.add(
-            template=first.template.id,
-            title=title,
-            data={"rows": rows},
-            printer=first.printer.id,
-            media=first.media.id,
-            orientation=orientation,
-            length_mm=length_mm,
-            copies=copies,
-            ok=int(result.ok),
-            message=result.message,
-            kind="batch",
+        job = dict(
+            template=first.template.id, title=title, data={"rows": rows}, printer=first.printer.id,
+            media=first.media.id, orientation=orientation, length_mm=length_mm, copies=copies, kind="batch",
         )
+        rasters = [lbl.raster() for lbl in labels for _ in range(copies)]
+        result, job_id = self._submit(first.printer, rasters, first.media, cut, job)
         return labels, result, job_id
+
+    def print_stored(self, job: dict) -> PrintResult:
+        """Print a stored (queued) job again from its saved template, data and layout."""
+        printer = self.printer(job["printer"])
+        if job.get("kind") == "batch":
+            labels = self._render_batch(job["template"], job["data"]["rows"], job["printer"], job["media"],
+                                        job["orientation"], job["length_mm"], job["copies"])
+        else:
+            labels = [self.render(job["template"], job["data"], job["printer"], job["media"], job["orientation"], job["length_mm"])]
+        rasters = [lbl.raster() for lbl in labels for _ in range(job["copies"])]
+        return printer.print(rasters, labels[0].media)

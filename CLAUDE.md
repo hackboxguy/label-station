@@ -11,7 +11,7 @@ Private/deployment details for this checkout (Pi address etc.): `CLAUDE.local.md
   scanner mode, Printers tab, History with hover/tap previews, Image/logo labels + icon library
   (~1,270 Tabler icons), Brother QL + Phomemo M110S + Phomemo Q31 drivers, Pi installer, CUPS
   sharing for the Brother, web login with the Pi's `pi` account (PAM) + HTTPS (self-signed,
-  port 80 redirects to 443). Version in `pyproject.toml` / `label_station/__init__.py`: 0.2.0.
+  port 80 redirects to 443), print queue for printers that are off / need attention. Version in `pyproject.toml` / `label_station/__init__.py`: 0.2.0.
 - Deployed on a Raspberry Pi 4 (Pi OS Lite 64-bit, Debian 13) with **all three printers**:
   Brother QL-700 (default, 62 mm continuous roll), Phomemo M110S (40x30 labels),
   Phomemo Q31 (12x40 labels). CUPS queue `QL_700` shares the Brother.
@@ -33,7 +33,8 @@ label_station/
   batch.py        CSV/list parsing, header detection, column mapping
   network.py      LAN scan: UDP sweep -> `ip -j neigh`, PTR via router DNS + mDNS, OUI vendors
   images.py       uploaded image store (content-hash ids, normalised greyscale PNG)
-  history.py      SQLite print history (kind single|batch, favourites)
+  history.py      SQLite print history (kind single|batch, favourites, state printed|failed|queued|printing|cancelled)
+  jobqueue.py     background worker: prints queued jobs when their printer is ready (FIFO, 24 h expiry)
   auth.py         login: SocketVerifier (PAM helper), signed session cookie, rate limit, Basic auth
   server.py       uvicorn runner: HTTPS + HTTP->HTTPS redirect thread when `tls:` is configured
   cli.py          serve / status / templates / print / preview
@@ -81,6 +82,21 @@ tests/            pytest; conftest has SAMPLES for every template + a sample log
   opening the port; first label after a pause loses its start (open issue).
 - Stable device names come from the udev rule written by `install.sh`:
   `/dev/usb/brother-ql`, `/dev/usb/phomemo`, `/dev/phomemo-q31` (group `lp`).
+
+## Print queue
+
+- `LabelService._submit()`: printer not ready (`availability()`: offline, lid open, no labels…)
+  or other jobs already waiting for it -> stored as history row with `state='queued'` (API 202,
+  `queued: true`) instead of failing. Validation errors / wrong roll still fail immediately.
+- `JobQueue` (thread started by the app lifespan; tests call `run_once()` directly) re-renders
+  queued jobs from their stored template/data/layout via `print_stored()` when the printer is
+  ready; claims rows with `history.update(only_if_state=...)` so cancelled jobs never print; a row
+  left in `printing` by a crash becomes `failed` (never printed twice).
+- None of the printers can be woken over USB (QL-700 drops off USB when it auto-powers off;
+  Phomemos ignore data while off), hence the queue. QL-700 auto power-off is readable/settable
+  with the undocumented `ESC i U 'A'` command (read `1B 69 55 41 01` -> byte 30 = value in 10-min
+  units, `00` = never; write `1B 69 55 41 00 <n>`) – source: marc.schuetze.io (2026). Pi's
+  QL-700 read 60 min on 2026-12-02; not changed. Don't probe other ESC i U letters (can reset settings).
 
 ## Login / HTTPS design
 

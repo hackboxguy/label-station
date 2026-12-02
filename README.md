@@ -59,6 +59,8 @@ offline, battery level, loaded labels.
   generate a numbered sequence (`ASSET-0001 … ASSET-0100`); a column mapping picks which CSV
   column fills each field (e.g. a barcode of the `mac` column); every row is validated before printing
 - **Scanner mode**: with a USB/Bluetooth barcode scanner, scanning a code into a field prints at once
+- **Print queue**: if a printer is switched off or needs attention (lid open, no labels), the job
+  waits and prints as soon as the printer is ready – in order, cancellable, expires after 24 h
 - **Printers tab**: every configured printer at a glance – ready / offline / needs attention
   (lid open, no labels), battery level, loaded or configured labels, connection; click the
   status in the header to open it
@@ -176,7 +178,9 @@ label-station print image image=logo.png caption="Workshop"            # files a
 | POST | `/api/batch/parse` | `{"template", "text"}` → rows parsed from a list / CSV, with per-row errors |
 | POST | `/api/batch/print` | `{"template", "rows": [{…}, …], "copies"}` → one printer job |
 | GET  | `/api/network/devices?refresh=true` | LAN devices (ip, mac, hostname, vendor) |
-| GET  | `/api/history?q=&favorites=true` | print history |
+| GET  | `/api/queue` | jobs waiting for their printer (prints answer `202` + `"queued": true` when a job has to wait) |
+| POST | `/api/queue/{id}/cancel` | cancel a waiting job |
+| GET  | `/api/history?q=&favorites=true` | print history (`state`: printed, failed, queued, printing, cancelled) |
 | POST | `/api/history/{id}/reprint` | print again |
 | POST | `/api/history/{id}/favorite` | `{"favorite": true}` |
 

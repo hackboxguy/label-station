@@ -52,10 +52,17 @@ async function api(path, opts = {}) {
 
 function toast(msg, ok = true) {
   const el = document.createElement("div");
-  el.className = "toast" + (ok ? "" : " bad");
+  el.className = "toast" + (ok === "wait" ? " wait" : ok ? "" : " bad");
   el.textContent = msg;
   $("#toasts").append(el);
-  setTimeout(() => el.remove(), ok ? 3500 : 7000);
+  setTimeout(() => el.remove(), ok === true ? 3500 : 7000);
+}
+
+/** Toast for a print response: printed, or waiting in the queue for its printer. */
+function printedToast(j) {
+  if (j.queued) toast(`⏳ ${j.message}`, "wait");
+  else toast(`✓ ${j.message}`);
+  if (j.queued) refreshQueue();
 }
 
 function el(tag, attrs = {}, ...children) {
@@ -233,6 +240,8 @@ function renderPrinters() {
         ["Connection", p.device || "—"],
         ["Checked", ago(st)],
       ];
+      const waiting = (state.queue || []).filter((q) => q.printer === p.id).length;
+      if (waiting) rows.push(["Queue", `⏳ ${waiting} job${waiting === 1 ? "" : "s"} waiting`]);
       if (p.detects_media && !loaded) rows[1][1] = fallback ? `${fallback.name} (default)` : "—";
       const battery = st.battery != null
         ? el("div", { class: "battery", title: `Battery ${st.battery}%` },
@@ -291,6 +300,7 @@ async function refreshStatus() {
     }
     showStatus();
     renderPrinters();
+    refreshQueue();
     if (currentPrinter()?.status?.media_id !== before) { fillMedia(); schedulePreview(0); }
   } catch { /* server unreachable; try again later */ }
 }
@@ -594,7 +604,7 @@ async function printLabel() {
   try {
     const res = await api("/api/print", { method: "POST", body });
     const j = await res.json();
-    toast(`✓ ${j.message}`);
+    printedToast(j);
     store.set("values." + state.template.id, formValues());
   } catch (e) {
     toast(`✗ ${e.message}`, false);
@@ -636,11 +646,13 @@ async function loadHistory() {
           el("div", { class: "meta" },
             `${names[j.template] || j.template} · ${j.media} · ${when}`,
             j.copies > 1 ? ` · ×${j.copies}` : "",
-            j.ok ? "" : el("span", { class: "fail", title: j.message }, " · failed"),
+            stateNote(j),
           ),
         ),
         el("div", { class: "actions" },
-          el("button", { title: "Print again", "aria-label": "Print again", onclick: () => reprint(j) }, "🖨️"),
+          j.state === "queued"
+            ? el("button", { title: "Cancel this waiting job", "aria-label": "Cancel", class: "cancel", onclick: () => cancelJob(j) }, "✖")
+            : el("button", { title: "Print again", "aria-label": "Print again", onclick: () => reprint(j) }, "🖨️"),
           el("button", { title: "Edit", "aria-label": "Edit", onclick: () => editJob(j) }, "✏️"),
           fav,
           el("button", { title: "Delete", "aria-label": "Delete", onclick: () => deleteJob(j) }, "🗑️"),
@@ -732,10 +744,53 @@ function hideHistoryPop() {
   if (pop) pop.hidden = true;
 }
 
+function stateNote(j) {
+  const reason = (j.message || "").replace(/^Waiting: /, "");
+  switch (j.state) {
+    case "queued": return el("span", { class: "waiting", title: j.message }, ` · ⏳ waiting – ${reason}`);
+    case "printing": return el("span", { class: "waiting" }, " · printing…");
+    case "cancelled": return el("span", { class: "muted", title: j.message }, /^Expired/.test(j.message) ? " · expired" : " · cancelled");
+    case "failed": return el("span", { class: "fail", title: j.message }, " · failed");
+    default: return j.ok ? "" : el("span", { class: "fail", title: j.message }, " · failed");
+  }
+}
+
+async function cancelJob(job) {
+  try {
+    await api(`/api/queue/${job.id}/cancel`, { method: "POST" });
+    toast("Cancelled the waiting job");
+  } catch (e) {
+    toast(`✗ ${e.message}`, false);
+  }
+  loadHistory();
+  refreshQueue();
+}
+
+// ---------------------------------------------------------------------------------------
+// print queue: header badge, printer cards, history refresh
+async function refreshQueue() {
+  let queue = [];
+  try {
+    queue = await (await api("/api/queue")).json();
+  } catch {
+    return;
+  }
+  const before = JSON.stringify(state.queue || []);
+  state.queue = queue;
+  const badge = $("#queue-badge");
+  badge.hidden = queue.length === 0;
+  badge.textContent = `⏳ ${queue.length} waiting`;
+  badge.title = queue.map((q) => `${q.title} – ${q.message}`).join("\n");
+  if (JSON.stringify(queue) !== before) {
+    renderPrinters();
+    if ($("#view-history").classList.contains("active")) loadHistory();
+  }
+}
+
 async function reprint(job) {
   try {
     const j = await (await api(`/api/history/${job.id}/reprint`, { method: "POST" })).json();
-    toast(`✓ ${j.message}`);
+    printedToast(j);
     loadHistory();
   } catch (e) {
     toast(`✗ ${e.message}`, false);
@@ -921,7 +976,7 @@ async function printBatch(templateId, rows, copies = 1, button = null) {
       method: "POST",
       body: { template: templateId, rows, copies, printer: currentPrinter()?.id, media: $("#media").value || null, ...layoutOptions(t) },
     })).json();
-    toast(`✓ ${j.message}`);
+    printedToast(j);
     return true;
   } catch (e) {
     toast(`✗ ${e.message}`, false);
@@ -1093,6 +1148,7 @@ function showView(name) {
 function bind() {
   document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => showView(t.dataset.view)));
   $("#status").addEventListener("click", () => showView("printers"));
+  $("#queue-badge").addEventListener("click", () => showView("history"));
   $("#p-refresh").addEventListener("click", async () => {
     const btn = $("#p-refresh");
     btn.disabled = true;
@@ -1168,6 +1224,7 @@ async function init() {
   $("#size-mode").value = store.get("sizeMode", "auto");
   bind();
   showUser();
+  refreshQueue();
   try {
     state.templates = await (await api("/api/templates")).json();
     renderTemplateChips();

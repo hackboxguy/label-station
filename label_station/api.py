@@ -16,6 +16,8 @@ from . import __version__
 from .auth import COOKIE, Authenticator, AuthUnavailable, RateLimiter, SessionSigner, SocketVerifier, parse_basic
 from .batch import MAX_ROWS, parse_rows
 from .images import MAX_UPLOAD_BYTES, ImageError
+from contextlib import asynccontextmanager
+
 from .config import Config
 from .network import NetworkScanner
 from .service import LabelService
@@ -89,7 +91,14 @@ def create_app(config: Config, verifier=None) -> FastAPI:
     """``verifier`` overrides the PAM helper socket (tests, development)."""
     service = LabelService(config)
     scanner = NetworkScanner()
-    app = FastAPI(title="label-station", version=__version__)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        service.queue.start()
+        yield
+        service.queue.stop()
+
+    app = FastAPI(title="label-station", version=__version__, lifespan=lifespan)
     app.state.service = service
 
     # -- login ------------------------------------------------------------------------
@@ -228,6 +237,7 @@ def create_app(config: Config, verifier=None) -> FastAPI:
             raise bad_request(exc) from None
         body = {
             "ok": result.ok,
+            "queued": bool(result.details.get("queued")),
             "message": result.message,
             "job_id": job_id,
             "printer": label.printer.id,
@@ -237,7 +247,7 @@ def create_app(config: Config, verifier=None) -> FastAPI:
         }
         if not result.ok:
             raise HTTPException(status_code=502, detail=body)
-        return body
+        return JSONResponse(body, status_code=202 if body["queued"] else 200)
 
     @app.post("/api/images")
     async def upload_image(request: Request):
@@ -277,6 +287,7 @@ def create_app(config: Config, verifier=None) -> FastAPI:
             raise bad_request(exc) from None
         body = {
             "ok": result.ok,
+            "queued": bool(result.details.get("queued")),
             "message": result.message,
             "job_id": job_id,
             "count": len(labels),
@@ -285,7 +296,7 @@ def create_app(config: Config, verifier=None) -> FastAPI:
         }
         if not result.ok:
             raise HTTPException(status_code=502, detail=body)
-        return body
+        return JSONResponse(body, status_code=202 if body["queued"] else 200)
 
     @app.get("/api/network/devices")
     async def network_devices(refresh: bool = False):
@@ -294,6 +305,21 @@ def create_app(config: Config, verifier=None) -> FastAPI:
         except Exception as exc:  # e.g. `ip` missing, no network
             raise HTTPException(status_code=500, detail=f"Network scan failed: {exc}") from None
         return {"scanned_at": scanner.scanned_at, "devices": [d.to_dict() for d in devices]}
+
+    @app.get("/api/queue")
+    def queue_list():
+        """Jobs waiting for their printer (oldest first)."""
+        keys = ("id", "created_at", "template", "title", "printer", "media", "copies", "kind", "message")
+        return [{k: job[k] for k in keys} for job in service.history.queued()]
+
+    @app.post("/api/queue/{job_id}/cancel")
+    def queue_cancel(job_id: int):
+        if not service.queue.cancel(job_id):
+            job = service.history.get(job_id)
+            if not job:
+                raise HTTPException(404, "job not found")
+            raise HTTPException(409, f"job is not waiting (it is {job['state']})")
+        return {"ok": True}
 
     @app.get("/api/history")
     def history(limit: int = Query(50, ge=1, le=500), favorites: bool = False, q: str = ""):

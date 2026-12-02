@@ -133,14 +133,22 @@ def test_print_waits_for_confirmation(printer, config):
         (lambda f: setattr(f, "on", False), "switched off"),
     ],
 )
-def test_print_refused_when_not_ready(printer, config, setup, expected):
+def test_print_queued_when_not_ready(printer, config, setup, expected):
     p, fake = printer
     setup(fake)
     svc = LabelService(config)
     svc.printers["m110"] = p
-    _, result, _ = svc.print("text", {"text": "x"}, "m110", "40x30")
-    assert not result.ok and expected in result.message
-    assert END not in bytes(fake.received)  # nothing was sent
+    _, result, job_id = svc.print("text", {"text": "x"}, "m110", "40x30")
+    assert result.ok and result.details["queued"] and expected in result.message
+    assert END not in bytes(fake.received)  # nothing was sent yet
+    assert svc.history.get(job_id)["state"] == "queued"
+    # printer ready again -> the queue prints it
+    fake.on, fake.lid_open, fake.paper = True, False, True
+    p._status = None
+    svc.queue.run_once()
+    job = svc.history.get(job_id)
+    assert job["state"] == "printed" and job["ok"]
+    assert bytes(fake.received).count(END) == 1
 
 
 @pytest.mark.parametrize("media_id", ["20x10", "25x10", "40x30", "50x80"])
