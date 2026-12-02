@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -57,11 +58,34 @@ class LabelService:
             p.id: create_printer(p.id, p.name, p.driver, p.options, p.default_media) for p in config.printers
         }
         self.history = History(config.data_dir / "history.db")
+        self._settings_file = config.data_dir / "printer-settings.json"
+        self._load_printer_settings()
         self.images = ImageStore(config.data_dir / "images")
         set_store(self.images)
         from .jobqueue import JobQueue
 
         self.queue = JobQueue(self)
+
+    # -- label-station's own per-printer settings (darkness, cut mode, …) -------------------
+    def _load_printer_settings(self) -> None:
+        try:
+            saved = json.loads(self._settings_file.read_text())
+        except (OSError, ValueError):
+            saved = {}
+        for pid, printer in self.printers.items():
+            printer.save_local = self._save_printer_setting
+            for key, value in (saved.get(pid) or {}).items():
+                printer.apply_local(key, value)  # ignores values that are no longer valid
+
+    def _save_printer_setting(self, printer_id: str, key: str, value: Any) -> None:
+        try:
+            saved = json.loads(self._settings_file.read_text())
+        except (OSError, ValueError):
+            saved = {}
+        saved.setdefault(printer_id, {})[key] = value
+        tmp = self._settings_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(saved, indent=2))
+        tmp.replace(self._settings_file)
 
     def printer(self, printer_id: str | None) -> Printer:
         pid = printer_id or self.config.default_printer

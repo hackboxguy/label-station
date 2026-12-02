@@ -59,8 +59,9 @@ def ql(tmp_path, monkeypatch):
 def test_read_auto_power_off(ql):
     p, fake = ql
     assert p.has_settings
-    (setting,) = p.settings()
+    setting, cut = p.settings()
     assert setting["id"] == "auto_power_off" and setting["value"] == 60
+    assert cut["id"] == "cut_mode" and cut["value"] == "each" and cut["local"]
     assert [o["value"] for o in setting["options"]] == [0, 10, 20, 30, 40, 50, 60]
     assert fake.sent == [b"\x1b\x69\x55\x41\x01"]  # read form, nothing else
 
@@ -92,13 +93,37 @@ def test_read_back_mismatch_is_reported(ql):
 def test_no_reply(ql):
     p, fake = ql
     fake.silent = True
-    with pytest.raises(brother.PrinterError, match="No reply"):
-        p.settings()
+    power, cut = p.settings()  # local settings stay available while the printer is off
+    assert power["readonly"] and "No reply" in power["value"] and not cut.get("readonly")
 
 
-def test_only_ql700_over_usb_has_the_setting():
-    assert not BrotherQLPrinter("a", "a", {"model": "QL-800", "device": "file:///dev/null"}, "62").has_settings
-    assert not BrotherQLPrinter("b", "b", {"model": "QL-700", "device": "tcp://1.2.3.4:9100"}, "62").has_settings
+def test_only_ql700_over_usb_has_power_off():
+    assert not BrotherQLPrinter("a", "a", {"model": "QL-800", "device": "file:///dev/null"}, "62")._has_power_off
+    assert not BrotherQLPrinter("b", "b", {"model": "QL-700", "device": "tcp://1.2.3.4:9100"}, "62")._has_power_off
+    no_cutter = BrotherQLPrinter("c", "c", {"model": "QL-500", "device": "tcp://1.2.3.4:9100"}, "62")
+    assert not no_cutter.has_settings and no_cutter.settings() == []
+
+
+def test_cut_mode(ql, service):
+    p, _ = ql
+    raster = service.render("text", {"text": "x"}, "virtual", "62").raster()
+    media = p.get_media("62")
+    each = p.build_instructions([raster] * 3, media, cut=True)
+    assert each.count(b"\x1biA\x01") == 3 and b"\x1biA\x03" not in each
+    p.change_setting("cut_mode", "end")
+    end = p.build_instructions([raster] * 3, media, cut=True)
+    assert end.count(b"\x1biA\x03") == 3 and b"\x1biA\x01" not in end
+    assert p.build_instructions([raster], media, cut=True).count(b"\x1biA\x01") == 1  # single label
+    with pytest.raises(ValueError):
+        p.change_setting("cut_mode", "never")
+
+
+def test_local_settings_are_saved_and_restored(config):
+    from label_station.service import LabelService
+
+    svc = LabelService(config)
+    svc.printers["netql"].change_setting("cut_mode", "end")
+    assert LabelService(config).printers["netql"].cut_mode == "end"  # after a restart
 
 
 def test_api(config, ql):
@@ -112,6 +137,9 @@ def test_api(config, ql):
     assert r.status_code == 200 and r.json()["value"] == 0
     assert c.put("/api/printers/ql/settings/auto_power_off", json={"value": 7}).status_code == 400
     assert c.get("/api/printers/virtual/settings").json() == []
+    assert c.put("/api/printers/virtual/settings/cut_mode", json={"value": "end"}).status_code == 400
     assert c.get("/api/printers/nope/settings").status_code == 404
+    assert c.put("/api/printers/ql/settings/cut_mode", json={"value": "end"}).json()["value"] == "end"
     fake.silent = True
-    assert c.get("/api/printers/ql/settings").status_code == 409
+    r = c.get("/api/printers/ql/settings")
+    assert r.status_code == 200 and r.json()[0]["readonly"]

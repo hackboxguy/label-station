@@ -363,4 +363,8 @@ code { font-size: 12px; background: var(--bg); padding: 1px 4px; border-radius: 
 
 .psettings { margin: 0; border-top: 1px solid var(--line); padding-top: 8px; }
 .psettings label { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 12px; font-size: 14px; color: var(--muted); }
+.psettings { display: flex; flex-direction: column; gap: 6px; }
 .psettings select { min-height: 36px; padding: 6px 8px; color: var(--text); }
+.psettings .pval { color: var(--text); overflow-wrap: anywhere; }
+.psettings label:has(select) { grid-template-columns: 1fr; gap: 3px; }
+.psettings label:has(select) select { width: 100%; }

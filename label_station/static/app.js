@@ -287,6 +287,9 @@ function printerSettingsEl(p) {
   if (s.error) return el("p", { class: "muted small psettings" }, `Printer settings unavailable: ${s.error}`);
   return el("div", { class: "psettings" },
     ...s.items.map((item) => {
+      if (item.readonly) {
+        return el("label", { title: item.help || "" }, item.label, el("span", { class: "pval" }, String(item.value)));
+      }
       const sel = el("select", { "aria-label": item.label },
         ...item.options.map((o) => el("option", { value: String(o.value) }, o.label)));
       sel.value = String(item.value);
@@ -310,19 +313,21 @@ async function loadPrinterSettings(p) {
 
 async function changePrinterSetting(p, item, sel) {
   const label = sel.selectedOptions[0].textContent;
-  if (!confirm(`Set "${item.label}" of ${p.name} to "${label}"?\nThe setting is stored in the printer.`)) {
+  const where = item.local ? "label-station uses it for every print on this printer" : "the setting is stored in the printer";
+  if (!confirm(`Set "${item.label}" of ${p.name} to "${label}"?\n(${where})`)) {
     sel.value = String(item.value);
     return;
   }
   sel.disabled = true;
   try {
+    const chosen = item.options.find((o) => String(o.value) === sel.value);
     const updated = await (await api(`/api/printers/${encodeURIComponent(p.id)}/settings/${item.id}`, {
-      method: "PUT", body: { value: Number(sel.value) },
+      method: "PUT", body: { value: chosen ? chosen.value : sel.value },
     })).json();
     const items = state.settings[p.id]?.items || [];
     state.settings[p.id] = { items: items.map((i) => (i.id === updated.id ? updated : i)) };
     const shown = updated.options.find((o) => o.value === updated.value)?.label || updated.value;
-    toast(`✓ ${item.label}: ${shown} (confirmed by the printer)`);
+    toast(`✓ ${item.label}: ${shown}${item.local ? "" : " (confirmed by the printer)"}`);
   } catch (e) {
     toast(`✗ ${e.message}`, false);
     sel.value = String(item.value);

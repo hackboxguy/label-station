@@ -44,6 +44,9 @@ HEAD_DOTS = 384  # 48 mm
 SIDE_MARGIN_MM = 1.0  # unprintable strip on each side of the label
 
 MEDIA_TYPES = {"gaps": 0x0A, "continuous": 0x0B, "marks": 0x26}
+# auto power-off: read 1F 11 0E -> 1A 09 <n>; write ESC @ + 1B 4E 07 <n> (documented for the M08F,
+# verified to store and read back on an M110S); 0 = never on the M08F, 5-minute steps there
+AUTO_OFF_MAX = 12
 
 # label sizes (width x height mm) offered by Phomemo for the M110 family
 LABEL_SIZES = [
@@ -150,6 +153,85 @@ class PhomemoPrinter(Printer):
         else:
             self._media = [_label_media(w, h) for w, h in LABEL_SIZES]
             self.default_media = self.default_media or "40x30"
+        self._init_settings()
+
+    # -- settings ---------------------------------------------------------------------
+    def _init_settings(self) -> None:
+        if self.family == "m":
+            self.LOCAL_SETTINGS = {
+                "density": {
+                    "label": "Print darkness", "attr": "density",
+                    "options": [(n, f"{n}" + (" (light)" if n == 1 else " (dark)" if n == 15 else " (default)" if n == 10 else "")) for n in range(1, 16)],
+                    "help": "Sent with every label. Raise it for faint prints, lower it for smudged ones.",
+                },
+                "speed": {
+                    "label": "Print speed", "attr": "speed",
+                    "options": [(n, f"{n}" + (" (slow, sharpest)" if n == 1 else " (fast, default)" if n == 5 else "")) for n in range(1, 6)],
+                    "help": "Sent with every label. Slower can give crisper fine lines.",
+                },
+            }
+
+    @property
+    def has_settings(self) -> bool:
+        return True  # device info is always shown
+
+    def _auto_off_item(self, level: int) -> dict:
+        label = (lambda n: "Never" if n == 0 else f"≈ {n * 5} minutes")
+        item = {
+            "id": "auto_off", "label": "Auto power-off", "value": level,
+            "help": "Stored in the printer. Phomemo documents 5-minute steps for similar models; "
+                    "this printer's exact steps aren't published.",
+        }
+        if self.family != "m":  # writing it is only verified on the M110S
+            return item | {"readonly": True, "value": label(level)}
+        levels = list(range(0, AUTO_OFF_MAX + 1))
+        if level not in levels:
+            levels.append(level)
+        return item | {"options": [{"value": n, "label": label(n)} for n in levels]}
+
+    def _device_items(self) -> list[dict]:
+        with self._lock, UsbLp(device_path(self.device)) as dev:
+            if not dev.query_state():
+                raise PrinterError("the printer doesn't answer – switched off?")
+            fw = dev.ask(b"\x1f\x11\x07", 0x07, 3)
+            serial = dev.ask(b"\x1f\x11\x09", 0x08, 15)
+            timer = dev.ask(b"\x1f\x11\x0e", 0x09, 1)
+        items = []
+        if fw:
+            items.append({"id": "firmware", "label": "Firmware", "readonly": True, "value": ".".join(str(b) for b in fw)})
+        if serial:
+            items.append({"id": "serial", "label": "Serial number", "readonly": True,
+                          "value": serial.decode("ascii", "replace").strip("\x00 ")})
+        if timer:
+            items.append(self._auto_off_item(timer[0]))
+        return items
+
+    def settings(self) -> list[dict]:
+        try:
+            device = self._device_items()
+        except (PrinterError, OSError) as exc:
+            device = [{"id": "device", "label": "Printer info", "readonly": True, "value": f"unavailable – {exc}"}]
+        return device + self.local_items()
+
+    def change_setting(self, key: str, value) -> dict:
+        if key != "auto_off":
+            return super().change_setting(key, value)
+        if self.family != "m":
+            raise ValueError("the auto power-off can only be changed on M110/M110S/M120 printers")
+        try:
+            level = int(value)
+        except (TypeError, ValueError):
+            raise ValueError("auto power-off must be a number") from None
+        if not 0 <= level <= AUTO_OFF_MAX:
+            raise ValueError(f"auto power-off must be 0..{AUTO_OFF_MAX}")
+        with self._lock, UsbLp(device_path(self.device)) as dev:
+            if not dev.query_state():
+                raise PrinterError("the printer doesn't answer – switch it on first")
+            dev.write(b"\x1b\x40\x1b\x4e\x07" + bytes([level]))  # ESC @, ESC N 07 n
+            back = dev.ask(b"\x1f\x11\x0e", 0x09, 1)
+        if not back or back[0] != level:
+            raise PrinterError(f"The printer reports {back[0] if back else 'nothing'} after setting {level}")
+        return self._auto_off_item(level)
 
     def media_list(self) -> list[Media]:
         return self._media
@@ -345,6 +427,27 @@ class UsbLp:
             if new:
                 break
         return events
+
+    def ask(self, query: bytes, kind: int, size: int, timeout: float = 1.0, tries: int = 2) -> bytes | None:
+        """Send a query and return the ``size`` value bytes of the reply "1A <kind> ..."."""
+        for _ in range(tries):
+            if not select.select([], [self.fd], [], timeout)[1]:
+                return None
+            try:
+                os.write(self.fd, query)
+            except BlockingIOError:
+                continue
+            buf, end = b"", time.monotonic() + timeout
+            while time.monotonic() < end:
+                if select.select([self.fd], [], [], 0.05)[0]:
+                    try:
+                        buf += os.read(self.fd, 64)
+                    except (BlockingIOError, InterruptedError):
+                        pass
+                i = buf.find(bytes([0x1A, kind]))
+                if i >= 0 and len(buf) >= i + 2 + size:
+                    return buf[i + 2 : i + 2 + size]
+        return None
 
     def query_state(self, timeout: float = 0.6, rounds: int = 2) -> dict[int, int]:
         """{reply type: value} for paper, lid and battery; empty if the printer doesn't answer.

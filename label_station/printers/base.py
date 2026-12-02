@@ -150,15 +150,55 @@ class Printer(ABC):
             return self.get_media(self.default_media)
         return self.media_list()[0]
 
-    # -- printer settings (stored in the printer itself) --------------------------------
+    # -- settings ---------------------------------------------------------------------
+    # Two kinds: settings stored in the printer itself (drivers override settings() /
+    # change_setting()), and "local" settings label-station applies to every job (LOCAL_SETTINGS:
+    # key -> {label, attr, options: [(value, label)], help}), saved via the service's save_local.
+    LOCAL_SETTINGS: dict[str, dict] = {}
+    save_local = None  # callable(printer_id, key, value), set by the service
+
+    @property
+    def has_settings(self) -> bool:
+        return bool(self.LOCAL_SETTINGS)
+
+    def apply_local(self, key: str, value: Any) -> bool:
+        spec = self.LOCAL_SETTINGS.get(key)
+        if spec is None or value not in [v for v, _ in spec["options"]]:
+            return False
+        setattr(self, spec["attr"], value)
+        return True
+
+    def local_items(self) -> list[dict]:
+        return [
+            {
+                "id": key, "label": spec["label"], "value": getattr(self, spec["attr"]),
+                "options": [{"value": v, "label": lbl} for v, lbl in spec["options"]],
+                "help": spec.get("help", ""), "local": True,
+            }
+            for key, spec in self.LOCAL_SETTINGS.items()
+        ]
+
+    def change_local(self, key: str, value: Any) -> dict:
+        spec = self.LOCAL_SETTINGS[key]
+        kind = type(spec["options"][0][0])
+        try:
+            value = kind(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"invalid value for {spec['label']}") from None
+        if not self.apply_local(key, value):
+            raise ValueError(f"{spec['label']} must be one of {[v for v, _ in spec['options']]}")
+        if self.save_local:
+            self.save_local(self.id, key, value)
+        return next(i for i in self.local_items() if i["id"] == key)
+
     def settings(self) -> list[dict]:
-        """[{id, label, value, options: [{value, label}], help}] – read from the printer."""
-        return []
+        """[{id, label, value, options|readonly, help}] – printer-stored items first, then local ones."""
+        return self.local_items()
 
     def change_setting(self, key: str, value: Any) -> dict:
+        if key in self.LOCAL_SETTINGS:
+            return self.change_local(key, value)
         raise ValueError(f"printer '{self.id}' has no setting '{key}'")
-
-    has_settings = False
 
     def info(self) -> dict:
         return {

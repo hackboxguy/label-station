@@ -21,6 +21,7 @@ class FakeM110:
         self.path = os.ttyname(slave)
         self.on, self.lid_open, self.paper = True, False, True
         self.drop_first = False  # Q31 behaviour: first command after opening the port is lost
+        self.timer = 4  # auto power-off level, as read from the real M110S
         self.received = bytearray()
         self._stop = False
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -43,13 +44,20 @@ class FakeM110:
             self.received += chunk
             pending += chunk
             while True:
-                hits = [(pending.find(q), q) for q in (b"\x1f\x11\x11", b"\x1f\x11\x12", b"\x1f\x11\x08", END, Q_END)]
+                hits = [(pending.find(q), q) for q in (b"\x1f\x11\x11", b"\x1f\x11\x12", b"\x1f\x11\x08", END, Q_END,
+                                                       b"\x1f\x11\x07", b"\x1f\x11\x09", b"\x1f\x11\x0e", SET_TIMER)]
                 hits = [(i, q) for i, q in hits if i >= 0]
                 if not hits:
                     pending = pending[-4:]
                     break
                 i, q = min(hits)
                 pending = pending[i + len(q):]
+                if q == SET_TIMER:
+                    if len(pending) < 1:
+                        pending = q + pending
+                        break
+                    self.timer, pending = pending[0], pending[1:]
+                    continue
                 if self.drop_first:
                     self.drop_first = False
                     continue
@@ -59,6 +67,12 @@ class FakeM110:
                     self._reply(b"\x1a\x05" + (b"\x99" if self.lid_open else b"\x98"))
                 elif q == b"\x1f\x11\x08":
                     self._reply(b"\x1a\x04\x50")
+                elif q == b"\x1f\x11\x07":
+                    self._reply(b"\x1a\x07\x02\x02\x03")
+                elif q == b"\x1f\x11\x09":
+                    self._reply(b"\x1a\x08Q467G5BK8180114")
+                elif q == b"\x1f\x11\x0e":
+                    self._reply(b"\x1a\x09" + bytes([self.timer]))
                 else:
                     self._reply(b"\x1a\x0f\x0c")
 
@@ -71,6 +85,7 @@ class FakeM110:
 
 END = b"\x1f\xf0\x05\x00\x1f\xf0\x03\x00"
 Q_END = b"\x1bd\x00"
+SET_TIMER = b"\x1b\x40\x1b\x4e\x07"
 
 
 @pytest.fixture
@@ -277,3 +292,53 @@ def test_q31_offset_moves_print_towards_bottom(q31):
 
     assert first_row(0) & 1  # the label's top edge is the raster's right-most dot
     assert first_row(2) == 0b100  # moved 2 dots towards the label's bottom edge
+
+
+
+# -- settings ------------------------------------------------------------------------------
+def test_m110_settings(printer):
+    p, fake = printer
+    items = {i["id"]: i for i in p.settings()}
+    assert items["firmware"]["value"] == "2.2.3" and items["serial"]["value"] == "Q467G5BK8180114"
+    assert items["auto_off"]["value"] == 4 and items["auto_off"]["options"][0]["label"] == "Never"
+    assert items["density"]["value"] == 10 and items["speed"]["value"] == 5
+
+
+def test_m110_change_auto_off(printer):
+    p, fake = printer
+    assert p.change_setting("auto_off", 0)["value"] == 0 and fake.timer == 0
+    assert SET_TIMER + b"\x00" in bytes(fake.received)
+    for bad in (13, -1, "x"):
+        with pytest.raises(ValueError):
+            p.change_setting("auto_off", bad)
+
+
+def test_m110_settings_when_off(printer):
+    p, fake = printer
+    fake.on = False
+    items = p.settings()
+    assert items[0]["readonly"] and "unavailable" in items[0]["value"]
+    assert [i["id"] for i in items[1:]] == ["density", "speed"]  # still changeable
+    with pytest.raises(Exception, match="switch it on"):
+        p.change_setting("auto_off", 2)
+
+
+def test_density_setting_reaches_the_job(printer, config):
+    p, _ = printer
+    svc = LabelService(config)
+    svc.printers["m110"] = p
+    p.save_local = svc._save_printer_setting
+    p.change_setting("density", 14)
+    raster = svc.render("text", {"text": "x"}, "m110", "40x30").raster()
+    assert p.job_bytes([raster]).startswith(b"\x1bN\x0d\x05\x1bN\x04\x0e")
+    with pytest.raises(ValueError):
+        p.change_setting("density", 16)
+
+
+def test_q31_auto_off_is_read_only(q31):
+    p, fake = q31
+    items = {i["id"]: i for i in p.settings()}
+    assert items["auto_off"]["readonly"] and items["auto_off"]["value"] == "≈ 20 minutes"
+    assert "density" not in items
+    with pytest.raises(ValueError):
+        p.change_setting("auto_off", 0)

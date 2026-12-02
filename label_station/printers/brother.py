@@ -143,6 +143,16 @@ class BrotherQLPrinter(Printer):
         self.device = self.options.get("device", "file:///dev/usb/lp0")
         self.detects_media = not self.device.startswith("tcp://")
         self._media = self._build_media()
+        self.cut_mode = "each"
+        if self.model.cutting:
+            self.LOCAL_SETTINGS = {
+                "cut_mode": {
+                    "label": "Cutting",
+                    "attr": "cut_mode",
+                    "options": [("each", "After every label"), ("end", "Once, after the last label")],
+                    "help": "“Once” keeps the labels of a batch / copies together on one strip.",
+                }
+            }
 
     # -- media ------------------------------------------------------------------------
     def _build_media(self) -> list[Media]:
@@ -209,8 +219,12 @@ class BrotherQLPrinter(Printer):
 
     # -- settings ---------------------------------------------------------------------
     @property
-    def has_settings(self) -> bool:
+    def _has_power_off(self) -> bool:
         return self.model_id == "QL-700" and bool(device_path(self.device))
+
+    @property
+    def has_settings(self) -> bool:
+        return self._has_power_off or bool(self.LOCAL_SETTINGS)
 
     def _setting_io(self, command: bytes) -> int:
         """Send an ESC i U command and return the value byte of the acknowledged reply."""
@@ -245,13 +259,18 @@ class BrotherQLPrinter(Printer):
         }
 
     def settings(self) -> list[dict]:
-        if not self.has_settings:
-            return []
-        with self._lock:
-            return [self._power_off_setting(self._power_off_minutes())]
+        items = []
+        if self._has_power_off:
+            try:
+                with self._lock:
+                    items.append(self._power_off_setting(self._power_off_minutes()))
+            except (PrinterError, OSError) as exc:
+                items.append({"id": "auto_power_off", "label": "Auto power-off", "readonly": True,
+                              "value": f"unavailable – {exc}"})
+        return items + self.local_items()
 
     def change_setting(self, key: str, value) -> dict:
-        if key != "auto_power_off" or not self.has_settings:
+        if key != "auto_power_off" or not self._has_power_off:
             return super().change_setting(key, value)
         try:
             minutes = int(value)
@@ -285,7 +304,15 @@ class BrotherQLPrinter(Printer):
         from brother_ql.conversion import convert
         from brother_ql.raster import BrotherQLRaster
 
-        qlr = BrotherQLRaster(self.model_id)
+        cut_every = 1
+        if cut and self.cut_mode == "end" and len(rasters) > 1:
+            cut_every = min(len(rasters), 255)  # one cut after the last label (+ cut at end)
+
+        class Raster(BrotherQLRaster):
+            def add_cut_every(self, n=1):
+                super().add_cut_every(cut_every)
+
+        qlr = Raster(self.model_id)
         qlr.exception_on_warning = True
         return convert(
             qlr,

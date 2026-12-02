@@ -12,7 +12,8 @@ Private/deployment details for this checkout (Pi address etc.): `CLAUDE.local.md
   (~1,270 Tabler icons), Brother QL + Phomemo M110S + Phomemo Q31 drivers, Pi installer, CUPS
   sharing for the Brother, web login with the Pi's `pi` account (PAM) + HTTPS (self-signed,
   port 80 redirects to 443), print queue for printers that are off / need attention, QL-700
-  auto power-off setting in the Printers tab (`Printer.settings()/change_setting()`). Version in `pyproject.toml` / `label_station/__init__.py`: 0.2.0.
+  auto power-off setting in the Printers tab (`Printer.settings()/change_setting()`), plus
+  M110S auto-off / darkness / speed, QL cut mode, Phomemo firmware + serial info. Version in `pyproject.toml` / `label_station/__init__.py`: 0.2.0.
 - Deployed on a Raspberry Pi 4 (Pi OS Lite 64-bit, Debian 13) with **all three printers**:
   Brother QL-700 (default, 62 mm continuous roll), Phomemo M110S (40x30 labels),
   Phomemo Q31 (12x40 labels). CUPS queue `QL_700` shares the Brother.
@@ -99,6 +100,18 @@ tests/            pytest; conftest has SAMPLES for every template + a sample log
   units, `00` = never; write `1B 69 55 41 00 <n>`) – source: marc.schuetze.io (2026). Exposed
   in the UI/API, limited to 0–60 min (Brother's tool's range), always read back after writing.
   Pi's QL-700 read 60 min on 2026-12-02. Don't probe other ESC i U letters (can reset settings).
+
+## Printer settings
+
+- `Printer.settings()` returns items `{id, label, value, options | readonly, help, local?}`;
+  printer-stored ones first (read live, under the printer lock), then label-station's own
+  `LOCAL_SETTINGS` (applied to every job, saved by the service in `data_dir/printer-settings.json`,
+  still editable while the printer is off). UI: dropdowns on the Printers tab cards.
+- Phomemo auto-off: read `1F 11 0E` -> `1A 09 n`; write `ESC @` + `1B 4E 07 n` (from the M08F
+  protocol reference; verified store + read-back on the M110S 2026-12-02, units assumed 5 min,
+  0 = never on M08F). Q31: read-only (write not verified). Firmware `1F 11 07` -> `1A 07 a b c`,
+  serial `1F 11 09` -> `1A 08` + 15 ASCII. Display language: unknown command (needs app BLE capture).
+- QL cut mode "end": `add_cut_every(n)` with n = labels in the job (BrotherQLRaster subclass).
 
 ## Login / HTTPS design
 
