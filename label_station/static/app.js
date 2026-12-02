@@ -15,6 +15,8 @@ const state = {
   batchUrl: null,
   net: { devices: [], selected: new Set(), scannedAt: 0 },
   icons: null, // icon library index: [{n: name, c: category, t: [tags]}]
+  settings: {}, // printer id -> {items: [...]} | {error}
+  settingsLoading: {},
   iconCat: "All",
   iconPick: null,
 };
@@ -265,6 +267,7 @@ function renderPrinters() {
         el("div", { class: "pstate" }, el("i", { class: "dot" }), el("strong", {}, s.label), battery),
         s.detail ? el("p", { class: "pmsg" }, s.detail) : null,
         el("dl", {}, ...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)])),
+        p.has_settings ? printerSettingsEl(p) : null,
         el("footer", {}, useBtn, checkBtn),
       );
     }),
@@ -276,7 +279,61 @@ function renderPrinters() {
   $("#p-summary").textContent = `${state.printers.length} printer${state.printers.length === 1 ? "" : "s"} configured: ${parts.join(", ")}. Updates every 10 s.`;
 }
 
+// printer settings stored in the printer itself (e.g. QL-700 auto power-off)
+function printerSettingsEl(p) {
+  const s = state.settings[p.id];
+  if (!s && !state.settingsLoading[p.id]) loadPrinterSettings(p);
+  if (!s) return el("p", { class: "muted small psettings" }, "Reading printer settings…");
+  if (s.error) return el("p", { class: "muted small psettings" }, `Printer settings unavailable: ${s.error}`);
+  return el("div", { class: "psettings" },
+    ...s.items.map((item) => {
+      const sel = el("select", { "aria-label": item.label },
+        ...item.options.map((o) => el("option", { value: String(o.value) }, o.label)));
+      sel.value = String(item.value);
+      sel.addEventListener("change", () => changePrinterSetting(p, item, sel));
+      return el("label", { title: item.help || "" }, item.label, sel);
+    }),
+  );
+}
+
+async function loadPrinterSettings(p) {
+  state.settingsLoading[p.id] = true;
+  try {
+    state.settings[p.id] = { items: await (await api(`/api/printers/${encodeURIComponent(p.id)}/settings`)).json() };
+  } catch (e) {
+    state.settings[p.id] = { error: e.message };
+  } finally {
+    state.settingsLoading[p.id] = false;
+  }
+  renderPrinters();
+}
+
+async function changePrinterSetting(p, item, sel) {
+  const label = sel.selectedOptions[0].textContent;
+  if (!confirm(`Set "${item.label}" of ${p.name} to "${label}"?\nThe setting is stored in the printer.`)) {
+    sel.value = String(item.value);
+    return;
+  }
+  sel.disabled = true;
+  try {
+    const updated = await (await api(`/api/printers/${encodeURIComponent(p.id)}/settings/${item.id}`, {
+      method: "PUT", body: { value: Number(sel.value) },
+    })).json();
+    const items = state.settings[p.id]?.items || [];
+    state.settings[p.id] = { items: items.map((i) => (i.id === updated.id ? updated : i)) };
+    const shown = updated.options.find((o) => o.value === updated.value)?.label || updated.value;
+    toast(`✓ ${item.label}: ${shown} (confirmed by the printer)`);
+  } catch (e) {
+    toast(`✗ ${e.message}`, false);
+    sel.value = String(item.value);
+  } finally {
+    sel.disabled = false;
+    renderPrinters();
+  }
+}
+
 async function checkPrinter(p, btn) {
+  delete state.settings[p.id]; // re-read printer settings too
   if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
   try {
     p.status = stampStatus(await (await api(`/api/printers/${encodeURIComponent(p.id)}/status?fresh=true`)).json());

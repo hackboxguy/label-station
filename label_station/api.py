@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 
 from .config import Config
 from .network import NetworkScanner
+from .printers import PrinterError
 from .service import LabelService
 from .templates import all_templates, get_template
 
@@ -60,6 +61,10 @@ class BatchPrintRequest(BaseModel):
 class LoginRequest(BaseModel):
     user: str = Field(max_length=64)
     password: str = Field(max_length=512)
+
+
+class SettingRequest(BaseModel):
+    value: Any
 
 
 class FavoriteRequest(BaseModel):
@@ -218,6 +223,31 @@ def create_app(config: Config, verifier=None) -> FastAPI:
                 **(extra or {}),
             },
         )
+
+    def printer_or_404(printer_id: str):
+        try:
+            return service.printer(printer_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from None
+
+    @app.get("/api/printers/{printer_id}/settings")
+    async def printer_settings(printer_id: str):
+        """Settings stored in the printer itself (e.g. Brother QL-700 auto power-off)."""
+        p = printer_or_404(printer_id)
+        try:
+            return await run_in_threadpool(p.settings)
+        except (PrinterError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.put("/api/printers/{printer_id}/settings/{key}")
+    async def change_printer_setting(printer_id: str, key: str, req: SettingRequest):
+        p = printer_or_404(printer_id)
+        try:
+            return await run_in_threadpool(p.change_setting, key, req.value)
+        except ValueError as exc:
+            raise bad_request(exc) from None
+        except (PrinterError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from None
 
     @app.post("/api/preview")
     def preview(req: RenderRequest):

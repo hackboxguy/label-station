@@ -150,6 +150,16 @@ class Printer(ABC):
             return self.get_media(self.default_media)
         return self.media_list()[0]
 
+    # -- printer settings (stored in the printer itself) --------------------------------
+    def settings(self) -> list[dict]:
+        """[{id, label, value, options: [{value, label}], help}] – read from the printer."""
+        return []
+
+    def change_setting(self, key: str, value: Any) -> dict:
+        raise ValueError(f"printer '{self.id}' has no setting '{key}'")
+
+    has_settings = False
+
     def info(self) -> dict:
         return {
             "id": self.id,
@@ -158,6 +168,7 @@ class Printer(ABC):
             "model": self.options.get("model") or self.options.get("emulate"),
             "device": self.options.get("device") or self.options.get("directory"),
             "detects_media": self.detects_media,
+            "has_settings": self.has_settings,
             "default_media": self.default_media,
             "media": [m.to_dict() for m in self.media_list()],
         }

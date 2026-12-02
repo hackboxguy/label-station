@@ -61,6 +61,8 @@ offline, battery level, loaded labels.
 - **Scanner mode**: with a USB/Bluetooth barcode scanner, scanning a code into a field prints at once
 - **Print queue**: if a printer is switched off or needs attention (lid open, no labels), the job
   waits and prints as soon as the printer is ready – in order, cancellable, expires after 24 h
+- **Printer settings** on the Printers tab: Brother QL-700 auto power-off (never / 10–60 min),
+  stored in the printer and confirmed by reading it back
 - **Printers tab**: every configured printer at a glance – ready / offline / needs attention
   (lid open, no labels), battery level, loaded or configured labels, connection; click the
   status in the header to open it
@@ -180,6 +182,8 @@ label-station print image image=logo.png caption="Workshop"            # files a
 | GET  | `/api/network/devices?refresh=true` | LAN devices (ip, mac, hostname, vendor) |
 | GET  | `/api/queue` | jobs waiting for their printer (prints answer `202` + `"queued": true` when a job has to wait) |
 | POST | `/api/queue/{id}/cancel` | cancel a waiting job |
+| GET  | `/api/printers/{id}/settings` | settings stored in the printer (QL-700: `auto_power_off` in minutes) |
+| PUT  | `/api/printers/{id}/settings/{key}` | `{"value": 0}` → change it (read back to confirm) |
 | GET  | `/api/history?q=&favorites=true` | print history (`state`: printed, failed, queued, printing, cancelled) |
 | POST | `/api/history/{id}/reprint` | print again |
 | POST | `/api/history/{id}/favorite` | `{"favorite": true}` |

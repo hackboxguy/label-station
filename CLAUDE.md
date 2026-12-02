@@ -11,7 +11,8 @@ Private/deployment details for this checkout (Pi address etc.): `CLAUDE.local.md
   scanner mode, Printers tab, History with hover/tap previews, Image/logo labels + icon library
   (~1,270 Tabler icons), Brother QL + Phomemo M110S + Phomemo Q31 drivers, Pi installer, CUPS
   sharing for the Brother, web login with the Pi's `pi` account (PAM) + HTTPS (self-signed,
-  port 80 redirects to 443), print queue for printers that are off / need attention. Version in `pyproject.toml` / `label_station/__init__.py`: 0.2.0.
+  port 80 redirects to 443), print queue for printers that are off / need attention, QL-700
+  auto power-off setting in the Printers tab (`Printer.settings()/change_setting()`). Version in `pyproject.toml` / `label_station/__init__.py`: 0.2.0.
 - Deployed on a Raspberry Pi 4 (Pi OS Lite 64-bit, Debian 13) with **all three printers**:
   Brother QL-700 (default, 62 mm continuous roll), Phomemo M110S (40x30 labels),
   Phomemo Q31 (12x40 labels). CUPS queue `QL_700` shares the Brother.
@@ -95,8 +96,9 @@ tests/            pytest; conftest has SAMPLES for every template + a sample log
 - None of the printers can be woken over USB (QL-700 drops off USB when it auto-powers off;
   Phomemos ignore data while off), hence the queue. QL-700 auto power-off is readable/settable
   with the undocumented `ESC i U 'A'` command (read `1B 69 55 41 01` -> byte 30 = value in 10-min
-  units, `00` = never; write `1B 69 55 41 00 <n>`) – source: marc.schuetze.io (2026). Pi's
-  QL-700 read 60 min on 2026-12-02; not changed. Don't probe other ESC i U letters (can reset settings).
+  units, `00` = never; write `1B 69 55 41 00 <n>`) – source: marc.schuetze.io (2026). Exposed
+  in the UI/API, limited to 0–60 min (Brother's tool's range), always read back after writing.
+  Pi's QL-700 read 60 min on 2026-12-02. Don't probe other ESC i U letters (can reset settings).
 
 ## Login / HTTPS design
 

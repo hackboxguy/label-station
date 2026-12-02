@@ -360,3 +360,7 @@ code { font-size: 12px; background: var(--bg); padding: 1px 4px; border-radius: 
 }
 .history .meta .waiting { color: var(--warn); }
 .history .actions .cancel { color: var(--bad); font-weight: 700; }
+
+.psettings { margin: 0; border-top: 1px solid var(--line); padding-top: 8px; }
+.psettings label { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 12px; font-size: 14px; color: var(--muted); }
+.psettings select { min-height: 36px; padding: 6px 8px; color: var(--text); }
